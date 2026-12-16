@@ -16,6 +16,7 @@ their own licenses:
   - PowerEditor/src/uchardet/   MPL 1.1 / GPL 2.0 / LGPL 2.1 (tri-license)
   - PowerEditor/src/pugixml/    MIT License
   - third_party/astyle/         GNU Lesser General Public License v3.0
+  - npp-linux/third_party/md4c/  MIT License (Copyright (c) 2016-2026 Martin Mitáš)
 
 Noda application code: GPL-3.0-or-later. See LICENSE for the full text.
 

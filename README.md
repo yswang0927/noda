@@ -128,6 +128,10 @@ and tuned for Linux** — not bolted on through plugins or a compatibility layer
   against Git HEAD / SVN BASE (via `QProcess`, zero linked dependencies); click the difference
   mini-map to jump, and use the alignment-mapped scroll sync that stays correct even with
   placeholder lines.
+- **Markdown preview.** A right-side dock renders GFM (tables, task lists, strikethrough) via a
+  vendored single-pass `md4c` parser and Qt rich text. Refresh is 250 ms debounced and runs on a
+  worker thread; raw HTML and unsafe URLs are stripped, and oversized documents are skipped with
+  an explicit hint. No WebEngine, no extra runtime dependencies.
 
 ## Core features
 
@@ -157,6 +161,8 @@ and tuned for Linux** — not bolted on through plugins or a compatibility layer
       The toolbar button is a dropdown toggle — click again to leave comparison mode (`Ctrl+Alt+X`).
 - [x] Ignore whitespace / case / EOL options, runtime English ⇄ Chinese switching,
       one-time migration of legacy settings after the rename.
+- [x] Markdown preview dock with GFM support, safe HTML/URL handling and a 2 MiB guard;
+      toggled from View menu or toolbar (`Ctrl+Shift+M`).
 
 ## Quick start (from source)
 

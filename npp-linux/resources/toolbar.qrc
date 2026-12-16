@@ -8,6 +8,8 @@
     <file alias="clipboard-paste_32.png">icons/toolbar/dark/clipboard-paste_32.png</file>
     <file alias="copy_16.png">icons/toolbar/dark/copy_16.png</file>
     <file alias="copy_32.png">icons/toolbar/dark/copy_32.png</file>
+    <file alias="eye_16.png">icons/toolbar/dark/eye_16.png</file>
+    <file alias="eye_32.png">icons/toolbar/dark/eye_32.png</file>
     <file alias="file-plus_16.png">icons/toolbar/dark/file-plus_16.png</file>
     <file alias="file-plus_32.png">icons/toolbar/dark/file-plus_32.png</file>
     <file alias="folder-open_16.png">icons/toolbar/dark/folder-open_16.png</file>
@@ -60,6 +62,8 @@
     <file alias="clipboard-paste_32.png">icons/toolbar/light/clipboard-paste_32.png</file>
     <file alias="copy_16.png">icons/toolbar/light/copy_16.png</file>
     <file alias="copy_32.png">icons/toolbar/light/copy_32.png</file>
+    <file alias="eye_16.png">icons/toolbar/light/eye_16.png</file>
+    <file alias="eye_32.png">icons/toolbar/light/eye_32.png</file>
     <file alias="file-plus_16.png">icons/toolbar/light/file-plus_16.png</file>
     <file alias="file-plus_32.png">icons/toolbar/light/file-plus_32.png</file>
     <file alias="folder-open_16.png">icons/toolbar/light/folder-open_16.png</file>

@@ -3,6 +3,8 @@
 #include "utils/PrintHelper.h"
 #include "utils/ToolbarIcon.h"
 #include "widgets/TitleBar.h"
+#include "widgets/MarkdownPreviewDock.h"
+#include "utils/MarkdownRenderer.h"
 #include <QStyleOption>
 #include <QPainter>
 #include <QVBoxLayout>
@@ -167,6 +169,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(&LocalizationManager::instance(), &LocalizationManager::languageChanged,
             this, &MainWindow::refreshStatusBarText);
     setupFolderTree();
+    setupMarkdownPreview();
     loadRecentFiles();
 
     connect(_tabManager, &TabManager::activeEditorChanged, this, &MainWindow::onActiveEditorChanged);
@@ -486,6 +489,11 @@ void MainWindow::setupViewMenu() {
     // 目录树停靠窗被用户关闭后，仍能从这里重新打开。
     _actFolderTree = menu->addAction("文件夹树(&T)");
     _actFolderTree->setCheckable(true);
+
+    // Markdown 预览停靠窗：与目录树一样可随时从菜单重新打开。
+    _actMarkdownPreview = menu->addAction("Markdown 预览(&M)");
+    _actMarkdownPreview->setCheckable(true);
+    _actMarkdownPreview->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M));
 
     _actWrap = menu->addAction("自动换行", this, &MainWindow::onToggleWordWrap);
     _actWrap->setCheckable(true);
@@ -851,6 +859,8 @@ void MainWindow::setupToolBar() {
     showAllTool->setObjectName("toolShowAllChars");
     addToggleTool("indent-guide", QStringLiteral("显示缩进参考线"), _actShowGuides, &MainWindow::onToggleShowIndentGuides);
     addToggleTool("binary", QStringLiteral("以十六进制查看"), _actViewHex, &MainWindow::onToggleHexView);
+    addToggleTool("eye", QStringLiteral("Markdown 预览"), _actMarkdownPreview,
+                  &MainWindow::onToggleMarkdownPreview);
 
     // 「文件对比」是开关型按钮：点击进入比对（选中态），再次点击退出。
     // 菜单 Ctrl+Alt+C / Ctrl+Alt+X 以及选区、Git/SVN、选择文件等入口统一由
@@ -1028,6 +1038,113 @@ void MainWindow::setupFolderTree() {
         _actFolderTree->setChecked(visible);
     });
 }
+
+// ---------------- Markdown 预览 ----------------
+
+void MainWindow::setupMarkdownPreview() {
+    _markdownDock = new MarkdownPreviewDock(this);
+    addDockWidget(Qt::RightDockWidgetArea, _markdownDock);
+    _markdownDock->hide();
+
+    _markdownRefreshTimer = new QTimer(this);
+    _markdownRefreshTimer->setSingleShot(true);
+    connect(_markdownRefreshTimer, &QTimer::timeout,
+            this, &MainWindow::onMarkdownRefreshTimeout);
+    _markdownWatcher = new QFutureWatcher<QString>(this);
+
+    // 首次打开时把预览 dock 设为窗口宽度的一半；只在初次生效，尊重用户后续手动调整。
+    connect(_markdownDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible && !_markdownDockSized) {
+            _markdownDockSized = true;
+            QTimer::singleShot(0, this, [this]() {
+                if (_markdownDock && _markdownDock->isVisible()) {
+                    resizeDocks({_markdownDock}, {width() / 2}, Qt::Horizontal);
+                }
+            });
+        }
+    });
+
+    if (_actMarkdownPreview) {
+        connect(_actMarkdownPreview, &QAction::toggled, this, [this](bool visible) {
+            if (_markdownDock) _markdownDock->setVisible(visible);
+            if (visible) {
+                scheduleMarkdownRefresh();
+            } else if (_markdownRefreshTimer) {
+                _markdownRefreshTimer->stop();
+            }
+        });
+    }
+    // 从 dock 自身关闭按钮隐藏时，同步菜单/工具栏勾选（阻断避免回环）。
+    connect(_markdownDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (!_actMarkdownPreview) return;
+        QSignalBlocker block(_actMarkdownPreview);
+        _actMarkdownPreview->setChecked(visible);
+    });
+}
+
+void MainWindow::onToggleMarkdownPreview(bool enabled) {
+    if (_actMarkdownPreview && _actMarkdownPreview->isChecked() != enabled) {
+        _actMarkdownPreview->setChecked(enabled);
+    }
+}
+
+void MainWindow::scheduleMarkdownRefresh() {
+    if (!_markdownDock || !_markdownDock->isVisible() || !_markdownRefreshTimer) return;
+    // 250 ms 防抖：连续输入只在停顿后解析一次，避免每次按键都起工作线程。
+    _markdownRefreshTimer->start(250);
+}
+
+void MainWindow::onMarkdownRefreshTimeout() {
+    if (!_markdownDock || !_markdownDock->isVisible()) return;
+    EditorView* editor = _tabManager->currentEditor();
+    if (!editor) {
+        _markdownDock->showMessage(LocalizationManager::instance().translate(
+            QStringLiteral("没有打开的文档，无法预览。")));
+        return;
+    }
+    if (editor->currentLanguage() != "markdown") {
+        _markdownDock->showMessage(LocalizationManager::instance().translate(
+            QStringLiteral("当前文档不是 Markdown 文档，预览已暂停。")));
+        return;
+    }
+
+    const sptr_t len = editor->send(SCI_GETLENGTH);
+    QByteArray text(static_cast<qsizetype>(len) + 1, Qt::Uninitialized);
+    if (len > 0) {
+        editor->send(SCI_GETTEXT, len + 1, reinterpret_cast<sptr_t>(text.data()));
+    }
+    text.chop(1); // 去掉 Scintilla 写入的结尾 NUL
+    if (text.size() > static_cast<qsizetype>(MarkdownRenderer::kMaxInputBytes)) {
+        _markdownDock->showMessage(LocalizationManager::instance().translate(
+            QStringLiteral("文件过大（超过 2 MiB），已暂停 Markdown 预览。")));
+        return;
+    }
+
+    const quint64 requestId = ++_markdownRequestId;
+    _markdownTarget = editor;
+    auto snapshot = std::make_shared<const QByteArray>(text);
+
+    if (_markdownWatcher->isRunning()) {
+        _markdownWatcher->cancel();
+        _markdownWatcher->waitForFinished();
+    }
+    disconnect(_markdownWatcher, &QFutureWatcher<QString>::finished, this, nullptr);
+    connect(_markdownWatcher, &QFutureWatcher<QString>::finished, this, [this, requestId]() {
+        // 过期结果与已关闭标签页都必须丢弃，不能把旧内容写进当前预览。
+        if (requestId != _markdownRequestId || !_markdownTarget || !_markdownDock) return;
+        const QString html = _markdownWatcher->result();
+        if (html.isEmpty()) {
+            _markdownDock->showMessage(LocalizationManager::instance().translate(
+                QStringLiteral("Markdown 预览渲染失败。")));
+        } else {
+            _markdownDock->setHtml(html);
+        }
+    });
+    _markdownWatcher->setFuture(QtConcurrent::run([snapshot]() {
+        return MarkdownRenderer::renderToHtml(*snapshot);
+    }));
+}
+
 
 void MainWindow::onOpenFolder() {
     // 强制使用 Qt 内建目录选择对话框，而非原生对话框。
@@ -2126,6 +2243,7 @@ void MainWindow::onToggleDarkMode(bool enabled) {
     _prefs.darkMode = enabled;
     applyDarkModePalette(enabled);
     refreshToolBarIcons(); // 图标前景色分深/浅两套，必须随主题重建
+    if (_markdownDock) _markdownDock->applyTheme(enabled);
     _tabManager->setDarkMode(enabled);
     if (_compareWidget) {
         _compareWidget->setDarkMode(enabled);
@@ -2808,7 +2926,16 @@ bool MainWindow::restoreSession() {
 // ---------------- 内部更新 ----------------
 
 void MainWindow::onActiveEditorChanged(EditorView* editor) {
+    // 只订阅当前标签的文本变更：切标签时断开旧连接，避免后台标签的输入触发无谓解析。
+    if (_markdownTextConn) {
+        disconnect(_markdownTextConn);
+        _markdownTextConn = QMetaObject::Connection();
+    }
     if (editor) {
+        _markdownTextConn = connect(editor, &ScintillaEditBase::notifyChange,
+                                    this, [this]() { scheduleMarkdownRefresh(); });
+        scheduleMarkdownRefresh();
+
         connect(editor, &EditorView::cursorPositionChanged, this, &MainWindow::onCursorChanged, Qt::UniqueConnection);
         connect(editor, &EditorView::lineEndingChanged, this, [this](LineEnding) {
             if (auto* cur = _tabManager->currentEditor()) {
@@ -2817,6 +2944,7 @@ void MainWindow::onActiveEditorChanged(EditorView* editor) {
         });
         connect(editor, &EditorView::languageChanged, this, [this](const QString& langId) {
             updateLanguageUI(langId);
+            scheduleMarkdownRefresh();
         });
 
         if (_actReadOnly) _actReadOnly->setChecked(editor->isReadOnly());

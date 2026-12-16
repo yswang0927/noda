@@ -46,6 +46,7 @@ protected:
 };
 
 class CompareWidget;
+class MarkdownPreviewDock;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -242,6 +243,8 @@ private slots:
     // 内部事件
     void onActiveEditorChanged(EditorView* editor);
     void onCursorChanged(int line, int col);
+    void onToggleMarkdownPreview(bool enabled);
+    void onMarkdownRefreshTimeout();
     void onFileChangedOnDisk(const QString& path);
 
 private:
@@ -264,6 +267,8 @@ private:
 
     void setupMenus();
     void setupFolderTree();
+    void setupMarkdownPreview();
+    void scheduleMarkdownRefresh();
     void setupTitleBar();
     void setupFileMenu();
     void setupEditMenu();
@@ -326,6 +331,17 @@ private:
     // 左侧目录树：既是 QDockWidget 也是数据/视图的持有者，初始隐藏。
     FolderTreePane* _folderTree{nullptr};
     QAction* _actFolderTree{nullptr};
+
+    // Markdown 预览：dock 只展示，渲染在 QtConcurrent 工作线程完成。
+    MarkdownPreviewDock* _markdownDock{nullptr};
+    QAction* _actMarkdownPreview{nullptr};
+    QTimer* _markdownRefreshTimer{nullptr};
+    QFutureWatcher<QString>* _markdownWatcher{nullptr};
+    QMetaObject::Connection _markdownTextConn;
+    quint64 _markdownRequestId{0};
+    QPointer<EditorView> _markdownTarget;
+    bool _markdownDockSized{false};  // 首次打开时按窗口一半设宽度，之后尊重用户调整
+
     FindReplaceDialog* _findDialog{nullptr};
     QFileSystemWatcher* _fileWatcher{nullptr};
 

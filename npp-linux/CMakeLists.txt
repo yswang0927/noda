@@ -3,7 +3,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 project(Noda
-    VERSION 1.1.3
+    VERSION 1.1.5
     LANGUAGES CXX C)
 
 add_compile_definitions(NPP_VERSION_STRING="${PROJECT_VERSION}")
@@ -20,8 +20,9 @@ else()
     set(CMAKE_CXX_FLAGS_RELEASE "-O3 -mtune=generic -flto=auto -DNDEBUG")
 endif()
 
-# GCC/Clang 兼容性：确保 <cstdint> 等基础类型头文件在编译时可见
-add_compile_options(-include cstdint)
+# GCC/Clang 兼容性：确保 <cstdint> 等基础类型头文件在 C++ 编译时可见。
+# 仅作用于 CXX：C 源码（如 md4c）没有该 C++ 头文件，全局添加会编译失败。
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include cstdint")
 
 # 寻找 Qt6 (优先) 或 Qt5；PrintSupport 供“文件 > 打印”使用，Network 供单实例进程间通信使用
 find_package(Qt6 COMPONENTS Core Gui Widgets PrintSupport Concurrent Network)
@@ -87,6 +88,19 @@ add_library(astyle STATIC
 target_compile_definitions(astyle PRIVATE ASTYLE_LIB)
 target_include_directories(astyle PRIVATE ${ASTYLE_DIR})
 set_target_properties(astyle PROPERTIES CXX_STANDARD 11)
+
+# 2.6 编译 md4c Markdown 解析器（third_party/md4c，MIT）。
+# 单遍、无正则回溯的 C 解析器；只取核心解析器，HTML 输出由 utils/MarkdownRenderer 生成。
+set(MD4C_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/md4c)
+add_library(md4c STATIC ${MD4C_DIR}/md4c.c)
+target_include_directories(md4c PUBLIC ${MD4C_DIR})
+set_target_properties(md4c PROPERTIES
+    C_STANDARD 99
+    C_STANDARD_REQUIRED ON
+    AUTOMOC OFF
+    AUTOUIC OFF
+    AUTORCC OFF
+)
 
 # 3. 编译 Lexilla 词法高亮引擎
 file(GLOB LEXILLA_LEXLIB_SOURCES "${LEXILLA_DIR}/lexlib/*.cxx")
@@ -158,6 +172,7 @@ set(APP_SOURCES
     src/widgets/TitleBar.cpp
     src/widgets/FolderTreePane.cpp
     src/widgets/HexView.cpp
+    src/widgets/MarkdownPreviewDock.cpp
     src/widgets/CompareWidget.cpp
     src/widgets/DiffMiniMap.cpp
     src/dialogs/FindReplaceDialog.cpp
@@ -179,6 +194,7 @@ set(APP_SOURCES
     src/utils/HtmlFormatter.cpp
     src/utils/JsFormatter.cpp
     src/utils/JsonFormatter.cpp
+    src/utils/MarkdownRenderer.cpp
     src/utils/StartupNotify.cpp
     src/utils/SingleInstance.cpp
     src/utils/DiffEngine.cpp
@@ -202,6 +218,7 @@ target_link_libraries(npp_core PUBLIC
     uchardet
     pugixml
     astyle
+    md4c
 )
 
 if(APPLE)
@@ -255,6 +272,7 @@ target_link_libraries(noda PRIVATE
     uchardet
     pugixml
     astyle
+    md4c
 )
 if(APPLE)
     target_link_libraries(noda PRIVATE Iconv::Iconv)
@@ -448,6 +466,7 @@ if(NPP_BUILD_TESTS)
         uchardet
         pugixml
         astyle
+        md4c
     )
     if(XCB_FOUND)
         target_link_libraries(npp_tests PRIVATE ${XCB_LIBRARIES})
