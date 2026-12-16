@@ -74,6 +74,13 @@ elif [[ -f "${ICONS_DIR}/app_256.png" ]]; then
     cp "${ICONS_DIR}/app_128.png" "${ICONSET_DIR}/icon_128x128.png"
     cp "${ICONS_DIR}/app_256.png" "${ICONSET_DIR}/icon_128x128@2x.png"
     cp "${ICONS_DIR}/app_256.png" "${ICONSET_DIR}/icon_256x256.png"
+    if [[ -f "${ICONS_DIR}/hicolor/512x512/apps/noda.png" ]]; then
+        cp "${ICONS_DIR}/hicolor/512x512/apps/noda.png" "${ICONSET_DIR}/icon_256x256@2x.png"
+        cp "${ICONS_DIR}/hicolor/512x512/apps/noda.png" "${ICONSET_DIR}/icon_512x512.png"
+    fi
+    if [[ -f "${ICONS_DIR}/app_master_1024.png" ]]; then
+        cp "${ICONS_DIR}/app_master_1024.png" "${ICONSET_DIR}/icon_512x512@2x.png"
+    fi
     iconutil -c icns "${ICONSET_DIR}" -o "${BUILD_DIR}/noda.icns"
 else
     echo "警告: 未找到 macOS 图标母图，跳过 .icns 生成。" >&2

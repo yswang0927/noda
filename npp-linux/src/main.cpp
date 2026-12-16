@@ -124,9 +124,14 @@ int main(int argc, char* argv[]) {
     ThemeManager::setUiFont(uiFont, uiFamilies);
     ThemeManager::applyTheme(darkMode);
 
+#ifndef Q_OS_MACOS
     // 应用图标：由 tools/gen_icons.py 从设计稿生成透明背景多尺寸 PNG
     // 并内嵌到可执行文件（qrc），
     // 因此不依赖系统 QtSvg 开发包，也不会因为换机器运行而丢图标。
+    // 注意：macOS 下调用 app.setWindowIcon() 会通过 [NSApp setApplicationIconImage:]
+    // 在运行期覆盖 Info.plist 中 CFBundleIconFile（noda.icns）的 Dock 图标，
+    // 导致 Dock 图标被 Qt 转换的位图替换而出现尺寸异常/拉伸模糊；
+    // 因此 macOS 保持使用原生 .icns，不调用 app.setWindowIcon()。
     QIcon appIcon;
     // 20/40 是为标题栏 1x / 2x 专门提供的原生尺寸：请求 20 或 40 时精确命中，
     // 不再由 24/48 缩放而来，避免左上角图标发糊。
@@ -138,6 +143,7 @@ int main(int argc, char* argv[]) {
     // Wayland/X11 任务栏靠 .desktop 文件识别应用；名字必须与安装的 noda.desktop 一致，
     // 否则 GNOME 会把窗口归到“匿名应用”而显示通用图标。
     app.setDesktopFileName(QStringLiteral("noda"));
+#endif
 
     // 载入语法与高亮样式配置。路径探测统一交给 StyleManager，结果带完整诊断信息。
     // 缺文件 / 解析失败必须显式告知：旧实现跳过 loadConfigs 后静默启动，

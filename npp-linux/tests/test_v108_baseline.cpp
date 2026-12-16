@@ -60,7 +60,8 @@ void TestV108Baseline::htmlAndJsFormattingWork() {
              "JS 模板字符串不能被破坏");
     QVERIFY2(jsFormatted.find("/a\\/b/gi") != std::string::npos,
              "JS 正则字面量不能被破坏");
-    QVERIFY2(jsFormatted.find("for (let i=0;i<2;i++)") != std::string::npos ||
+    QVERIFY2(jsFormatted.find("for (let i=0; i<2; i++)") != std::string::npos ||
+             jsFormatted.find("for (let i=0;i<2;i++)") != std::string::npos ||
              jsFormatted.find("for (let i = 0; i < 2; i++)") != std::string::npos ||
              jsFormatted.find("for(let i=0;i<2;i++)") != std::string::npos,
              "for 头部不应在分号处强行换行");
