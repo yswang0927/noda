@@ -6,7 +6,9 @@
 #include "dialogs/ShortcutManager.h"
 
 #include <QtTest>
+#include <QBuffer>
 #include <QByteArray>
+#include <QColor>
 #include <QFile>
 #include <QImage>
 #include <QMenu>
@@ -122,6 +124,101 @@ void TestMarkdownExporter::mainWindowExportsCurrentDocumentAsImage() {
     QByteArray bytes;
     QVERIFY(readAll(imgPath, bytes));
     QVERIFY(bytes.startsWith(QByteArray::fromHex("89504e470d0a1a0a")));
+}
+
+void TestMarkdownExporter::pngExportRendersInlineDataImage() {
+    // 构造一张纯红的 PNG，以内联 data URI 放进 Markdown；导出的 PNG 中应出现红色像素。
+    QImage red(60, 60, QImage::Format_RGB32);
+    red.fill(QColor(220, 20, 20));
+    QByteArray pngBytes;
+    QBuffer buffer(&pngBytes);
+    buffer.open(QIODevice::WriteOnly);
+    red.save(&buffer, "PNG");
+    buffer.close();
+    const QByteArray markdown = QByteArray("![红块](data:image/png;base64,") +
+                                pngBytes.toBase64() + QByteArray(")\n");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString outPath = dir.filePath("with-image.png");
+    QString error;
+    QVERIFY2(MarkdownExporter::exportPng(markdown, outPath, &error), qPrintable(error));
+
+    QImage exported(outPath);
+    QVERIFY2(!exported.isNull(), "导出 PNG 必须可解码");
+    bool hasRed = false;
+    for (int y = 0; y < exported.height() && !hasRed; ++y) {
+        for (int x = 0; x < exported.width(); ++x) {
+            const QColor c = exported.pixelColor(x, y);
+            if (c.red() > 150 && c.green() < 80 && c.blue() < 80) {
+                hasRed = true;
+                break;
+            }
+        }
+    }
+    QVERIFY2(hasRed, "内联图片必须被渲染进导出结果，不能只剩 alt 文本");
+}
+
+void TestMarkdownExporter::pngExportRendersLocalRelativeImage() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage red(60, 60, QImage::Format_RGB32);
+    red.fill(QColor(220, 20, 20));
+    QVERIFY(red.save(dir.filePath("pic.png"), "PNG"));
+    const QByteArray markdown = "![红块](./pic.png)\n";
+
+    const QString outPath = dir.filePath("out.png");
+    QString error;
+    QVERIFY2(MarkdownExporter::exportPng(markdown, outPath, &error, dir.path()), qPrintable(error));
+
+    QImage exported(outPath);
+    QVERIFY2(!exported.isNull(), "导出 PNG 必须可解码");
+    bool hasRed = false;
+    for (int y = 0; y < exported.height() && !hasRed; ++y) {
+        for (int x = 0; x < exported.width(); ++x) {
+            const QColor c = exported.pixelColor(x, y);
+            if (c.red() > 150 && c.green() < 80 && c.blue() < 80) {
+                hasRed = true;
+                break;
+            }
+        }
+    }
+    QVERIFY2(hasRed, "相对路径本地图片必须出现在导出 PNG 中");
+}
+
+void TestMarkdownExporter::pngExportClampsWideImageToContentWidth() {
+    QImage wide(1400, 100, QImage::Format_RGB32);
+    wide.fill(QColor(20, 20, 220));
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    wide.save(&buffer, "PNG");
+    buffer.close();
+    const QByteArray markdown = QByteArray("![宽图](data:image/png;base64,") +
+                                bytes.toBase64() + QByteArray(")\n");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString outPath = dir.filePath("wide.png");
+    QString error;
+    QVERIFY2(MarkdownExporter::exportPng(markdown, outPath, &error), qPrintable(error));
+    QImage exported(outPath);
+    QVERIFY2(!exported.isNull(), "导出 PNG 必须可解码");
+    QCOMPARE(exported.width(), 960);
+
+    int minX = 9999, maxX = -1;
+    for (int y = 0; y < exported.height(); ++y) {
+        for (int x = 0; x < exported.width(); ++x) {
+            const QColor c = exported.pixelColor(x, y);
+            if (c.blue() > 150 && c.red() < 80 && c.green() < 80) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+            }
+        }
+    }
+    QVERIFY2(maxX >= 0, "图片必须出现在导出结果中");
+    QVERIFY2(maxX - minX + 1 < 1400 && maxX < exported.width(),
+             qPrintable(QStringLiteral("图片宽度 %1 应被缩放，不能保持原始 1400px").arg(maxX - minX + 1)));
 }
 
 void TestMarkdownExporter::addsDefaultSuffixWhenMissing() {

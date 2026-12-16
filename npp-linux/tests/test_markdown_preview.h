@@ -18,6 +18,11 @@ private slots:
     void rendersLargeDocumentWithinBudget();
     void exportOptionsKeepRawHtmlAndImages();
     void defaultOptionsKeepPreviewSafety();
+    void dataImageAllowedButOtherDataMimeRejected();
+    void localImagePathsInlinedAsDataUri();
+    void previewRendersLocalImage();
+    void imageTagHasResponsiveWidthStyle();
+    void previewImageFitsViewportWidth();
     void dockStartsHiddenAndActionTogglesIt();
     void dockOpensAtHalfWindowWidth();
     void closingDockUnchecksActions();

@@ -2,6 +2,12 @@
 
 #include <md4c.h>
 
+#include <QBuffer>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QImageReader>
+
 #include <cctype>
 #include <string>
 #include <utility>
@@ -51,6 +57,8 @@ bool isSafeUrl(const std::string& raw) {
     if (lower.compare(0, 7, "http://") == 0) return true;
     if (lower.compare(0, 8, "https://") == 0) return true;
     if (lower.compare(0, 7, "mailto:") == 0) return true;
+    // 内联图片：只放行 data:image/，避免 data:text/html 等非图片载荷注入。
+    if (lower.compare(0, 11, "data:image/") == 0) return true;
     // 无冒号即相对链接 / 锚点 / 协议相对 URL，安全。
     return s.find(':') == std::string::npos;
 }
@@ -62,6 +70,40 @@ const char* alignAttribute(MD_ALIGN align) {
     case MD_ALIGN_RIGHT: return " align=\"right\"";
     default: return "";
     }
+}
+
+// 本地图片 -> data URI。返回空表示无需转换（远程/data/非本地路径）。
+// 只在 renderImages 路径调用；文件大小上限防止无界读取。
+std::string inlineLocalImage(const std::string& src, const QString& baseDir) {
+    constexpr qint64 kMaxImageBytes = 8 * 1024 * 1024;
+    if (src.empty()) return {};
+
+    const QString qsrc = QString::fromStdString(src);
+    // 远程、data URI、mailto 等协议不读取本地文件。
+    if (qsrc.contains(QLatin1Char(':'))) return {};
+
+    QString path = qsrc;
+    if (!QFileInfo(path).isAbsolute() && !baseDir.isEmpty()) {
+        path = baseDir + QLatin1Char('/') + qsrc;
+    }
+    QFileInfo info(path);
+    if (!info.exists() || !info.isFile()) return {};
+    if (info.size() <= 0 || info.size() > kMaxImageBytes) return {};
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const QByteArray bytes = file.readAll();
+    file.close();
+    if (bytes.isEmpty()) return {};
+
+    const QByteArray format = QImageReader::imageFormat(path);
+    if (format.isEmpty()) return {};
+
+    std::string result = "data:image/";
+    result += format.toLower().constData();
+    result += ";base64,";
+    result += bytes.toBase64().constData();
+    return result;
 }
 
 // 单遍 HTML 输出器：所有回调只做追加，无中间树、无正则回溯。
@@ -338,8 +380,12 @@ private:
             // 图片必须嵌套完整才输出标签；完整性由 md4c 保证。
             if (frame.safe) {
                 _out += "<img src=\"";
-                appendEscaped(_out, frame.src.data(), static_cast<MD_SIZE>(frame.src.size()));
-                _out += "\" alt=\"";
+                // 本地相对/绝对路径转成 data URI，让 QTextBrowser / 浏览器都能显示。
+                const std::string inlined = inlineLocalImage(frame.src, _options.baseDir);
+                const std::string& src = inlined.empty() ? frame.src : inlined;
+                appendEscaped(_out, src.data(), static_cast<MD_SIZE>(src.size()));
+                // 宽度自适应容器，避免超宽图片撑破预览/导出布局。
+                _out += "\" style=\"max-width:100%;height:auto\" alt=\"";
                 appendEscaped(_out, frame.alt.data(), static_cast<MD_SIZE>(frame.alt.size()));
                 _out += '"';
                 if (!frame.title.empty()) {

@@ -15,6 +15,8 @@ constexpr int kMaxInputBytes = 10 * 1024 * 1024;
 struct RenderOptions {
     bool allowRawHtml{false};
     bool renderImages{false};
+    // 相对路径图片的基准目录（通常取 Markdown 文件所在目录）；为空则相对路径按当前工作目录解析。
+    QString baseDir;
 };
 
 QString renderToHtml(const QByteArray& markdownUtf8);

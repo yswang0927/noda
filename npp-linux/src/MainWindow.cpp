@@ -1128,8 +1128,10 @@ bool MainWindow::exportMarkdown(const QString& path, bool pdf, QString* error) {
         editor->send(SCI_GETTEXT, len + 1, reinterpret_cast<sptr_t>(text.data()));
     }
     text.chop(1);
-    return pdf ? MarkdownExporter::exportPdf(text, outPath, error)
-               : MarkdownExporter::exportHtml(text, outPath, error);
+    const QString docPath = QString::fromStdString(editor->buffer()->getFilePath());
+    const QString baseDir = docPath.isEmpty() ? QString() : QFileInfo(docPath).absolutePath();
+    return pdf ? MarkdownExporter::exportPdf(text, outPath, error, baseDir)
+               : MarkdownExporter::exportHtml(text, outPath, error, baseDir);
 }
 
 bool MainWindow::exportMarkdownImage(const QString& path, QString* error) {
@@ -1154,7 +1156,9 @@ bool MainWindow::exportMarkdownImage(const QString& path, QString* error) {
         editor->send(SCI_GETTEXT, len + 1, reinterpret_cast<sptr_t>(text.data()));
     }
     text.chop(1);
-    return MarkdownExporter::exportPng(text, outPath, error);
+    const QString docPath = QString::fromStdString(editor->buffer()->getFilePath());
+    const QString baseDir = docPath.isEmpty() ? QString() : QFileInfo(docPath).absolutePath();
+    return MarkdownExporter::exportPng(text, outPath, error, baseDir);
 }
 
 void MainWindow::onExportMarkdownHtml() {
@@ -1225,6 +1229,9 @@ void MainWindow::onMarkdownRefreshTimeout() {
     const quint64 requestId = ++_markdownRequestId;
     _markdownTarget = editor;
     auto snapshot = std::make_shared<const QByteArray>(text);
+    // 相对路径图片以当前文档所在目录为基准；按值传入工作线程，避免访问已切换的编辑器。
+    const QString docPath = QString::fromStdString(editor->buffer()->getFilePath());
+    const QString baseDir = docPath.isEmpty() ? QString() : QFileInfo(docPath).absolutePath();
 
     if (_markdownWatcher->isRunning()) {
         _markdownWatcher->cancel();
@@ -1242,8 +1249,12 @@ void MainWindow::onMarkdownRefreshTimeout() {
             _markdownDock->setHtml(html);
         }
     });
-    _markdownWatcher->setFuture(QtConcurrent::run([snapshot]() {
-        return MarkdownRenderer::renderToHtml(*snapshot);
+    _markdownWatcher->setFuture(QtConcurrent::run([snapshot, baseDir]() {
+        MarkdownRenderer::RenderOptions options;
+        options.renderImages = true;
+        options.baseDir = baseDir;
+        // 预览不开放原始 HTML，只放开图片（含 data:image / 本地相对与绝对路径）。
+        return MarkdownRenderer::renderToHtml(*snapshot, options);
     }));
 }
 

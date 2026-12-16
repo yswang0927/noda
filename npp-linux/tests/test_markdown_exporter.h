@@ -13,4 +13,7 @@ private slots:
     void addsDefaultSuffixWhenMissing();
     void exportsPngWithFixedWidthAndAutoHeight();
     void mainWindowExportsCurrentDocumentAsImage();
+    void pngExportRendersInlineDataImage();
+    void pngExportRendersLocalRelativeImage();
+    void pngExportClampsWideImageToContentWidth();
 };

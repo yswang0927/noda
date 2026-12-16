@@ -1,5 +1,6 @@
 #include "MarkdownExporter.h"
 #include "MarkdownRenderer.h"
+#include "MarkdownImageFitter.h"
 
 #include <QFileInfo>
 #include <QDir>
@@ -78,10 +79,11 @@ QString withDefaultSuffix(const QString& path, const QString& defaultSuffix) {
     return withDefaultSuffixImpl(path, defaultSuffix);
 }
 
-bool exportHtml(const QByteArray& markdownUtf8, const QString& outPath, QString* error) {
+bool exportHtml(const QByteArray& markdownUtf8, const QString& outPath, QString* error,
+                const QString& baseDir) {
     if (!checkInput(markdownUtf8, error)) return false;
 
-    const MarkdownRenderer::RenderOptions options{true, true};
+    const MarkdownRenderer::RenderOptions options{true, true, baseDir};
     const QString body = MarkdownRenderer::renderToHtml(markdownUtf8, options);
     if (body.isEmpty()) {
         setError(error, QStringLiteral("Markdown 渲染失败。"));
@@ -111,10 +113,13 @@ bool exportHtml(const QByteArray& markdownUtf8, const QString& outPath, QString*
     return true;
 }
 
-bool exportPdf(const QByteArray& markdownUtf8, const QString& outPath, QString* error) {
+bool exportPdf(const QByteArray& markdownUtf8, const QString& outPath, QString* error,
+               const QString& baseDir) {
     if (!checkInput(markdownUtf8, error)) return false;
 
-    const QString body = MarkdownRenderer::renderToHtml(markdownUtf8);
+    // 导出需要图片：QTextDocument 原生支持 data:image/ 内联图片。原始 HTML 仍不开放。
+    const MarkdownRenderer::RenderOptions options{false, true, baseDir};
+    const QString body = MarkdownRenderer::renderToHtml(markdownUtf8, options);
     if (body.isEmpty()) {
         setError(error, QStringLiteral("Markdown 渲染失败。"));
         return false;
@@ -126,9 +131,13 @@ bool exportPdf(const QByteArray& markdownUtf8, const QString& outPath, QString* 
     printer.setPageSize(QPageSize(QPageSize::A4));
     printer.setPageOrientation(QPageLayout::Portrait);
 
+    // A4 纵向可用宽约 190mm（96dpi 下约 718px）；按此宽度收敛图片，避免大图溢出页面。
+    constexpr int kA4ContentWidth = 718;
     QTextDocument doc;
     doc.setDefaultStyleSheet(QString::fromLatin1(kDocLightCss));
     doc.setHtml(body);
+    doc.setTextWidth(kA4ContentWidth);
+    MarkdownImageFitter::fitImages(&doc, kA4ContentWidth - doc.documentMargin() * 2);
     doc.print(&printer);
 
     if (!QFile::exists(outPath)) {
@@ -138,10 +147,12 @@ bool exportPdf(const QByteArray& markdownUtf8, const QString& outPath, QString* 
     return true;
 }
 
-bool exportPng(const QByteArray& markdownUtf8, const QString& outPath, QString* error) {
+bool exportPng(const QByteArray& markdownUtf8, const QString& outPath, QString* error,
+               const QString& baseDir) {
     if (!checkInput(markdownUtf8, error)) return false;
 
-    const QString body = MarkdownRenderer::renderToHtml(markdownUtf8);
+    const MarkdownRenderer::RenderOptions options{false, true, baseDir};
+    const QString body = MarkdownRenderer::renderToHtml(markdownUtf8, options);
     if (body.isEmpty()) {
         setError(error, QStringLiteral("Markdown 渲染失败。"));
         return false;
@@ -152,6 +163,7 @@ bool exportPng(const QByteArray& markdownUtf8, const QString& outPath, QString* 
     doc.setDefaultStyleSheet(QString::fromLatin1(kDocLightCss));
     doc.setHtml(body);
     doc.setTextWidth(kImageWidth);
+    MarkdownImageFitter::fitImages(&doc, kImageWidth - doc.documentMargin() * 2);
 
     // 高度按内容自适应；PNG 无损，文字边缘不会有 JPG 有损压缩带来的模糊伪影。
     const int height = qMax(1, static_cast<int>(doc.size().height()) + 16);

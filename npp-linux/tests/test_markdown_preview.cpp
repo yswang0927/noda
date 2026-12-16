@@ -6,10 +6,12 @@
 #include "widgets/MarkdownPreviewDock.h"
 
 #include <QtTest>
+#include <QApplication>
 #include <QAction>
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTextBrowser>
@@ -180,6 +182,124 @@ void TestMarkdownPreview::defaultOptionsKeepPreviewSafety() {
     QVERIFY2(!html.contains(QStringLiteral("<div class=\"note\">")), "预览仍须转义原始 HTML");
     QVERIFY2(!html.contains(QStringLiteral("<img")), "预览仍须把图片降级为 alt 文本");
     QVERIFY2(html.contains(QStringLiteral("替代文字")), qPrintable(html));
+}
+
+void TestMarkdownPreview::dataImageAllowedButOtherDataMimeRejected() {
+    const MarkdownRenderer::RenderOptions options{true, true};
+    const QString img = MarkdownRenderer::renderToHtml(
+        QByteArray("![图](data:image/png;base64,AAAA)"), options);
+    QVERIFY2(img.contains(QStringLiteral("<img")), "data:image 必须渲染为 img");
+    QVERIFY2(img.contains(QStringLiteral("data:image/png;base64,AAAA")), qPrintable(img));
+
+    const QString other = MarkdownRenderer::renderToHtml(
+        QByteArray("[脚本](data:text/html;base64,AAAA)"), options);
+    QVERIFY2(!other.contains(QStringLiteral("href=\"data:")), "非图片 data: 链接必须过滤");
+}
+
+void TestMarkdownPreview::localImagePathsInlinedAsDataUri() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage image(8, 8, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    const QString relPath = dir.filePath("pic.png");
+    QVERIFY(image.save(relPath, "PNG"));
+
+    MarkdownRenderer::RenderOptions options{false, true, dir.path()};
+    const QString rel = MarkdownRenderer::renderToHtml(
+        QByteArray("![图](./pic.png)"), options);
+    QVERIFY2(rel.contains(QStringLiteral("<img")), "相对路径图片应输出 img");
+    QVERIFY2(rel.contains(QStringLiteral("src=\"data:image/png;base64,")), qPrintable(rel));
+
+    // 绝对路径：baseDir 为空时直接按绝对路径读取。
+    options.baseDir.clear();
+    const QByteArray md = QByteArray("![图](") + relPath.toUtf8() + QByteArray(")");
+    const QString absImg = MarkdownRenderer::renderToHtml(md, options);
+    QVERIFY2(absImg.contains(QStringLiteral("src=\"data:image/png;base64,")), qPrintable(absImg));
+}
+
+void TestMarkdownPreview::previewRendersLocalImage() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage red(60, 60, QImage::Format_RGB32);
+    red.fill(QColor(220, 20, 20));
+    QVERIFY(red.save(dir.filePath("pic.png"), "PNG"));
+
+    const QString mdPath = dir.filePath("doc.md");
+    QVERIFY(writeFile(mdPath, "![红块](./pic.png)\n"));
+
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    window.openFile(mdPath);
+
+    auto* dock = window.findChild<MarkdownPreviewDock*>();
+    QVERIFY(dock);
+    QAction* action = previewToggleAction(&window);
+    QVERIFY(action);
+    action->trigger();
+
+    auto* browser = dock->findChild<QTextBrowser*>();
+    QVERIFY(browser);
+    QTRY_VERIFY_WITH_TIMEOUT(browser->document()->toHtml().contains(QStringLiteral("data:image")), 3000);
+
+    // 直接从浏览器 viewport 采样像素，确认图片真正被绘制。
+    QImage snapshot(browser->viewport()->size(), QImage::Format_RGB32);
+    snapshot.fill(Qt::white);
+    browser->viewport()->render(&snapshot);
+    bool hasRed = false;
+    for (int y = 0; y < snapshot.height() && !hasRed; ++y) {
+        for (int x = 0; x < snapshot.width(); ++x) {
+            const QColor c = snapshot.pixelColor(x, y);
+            if (c.red() > 150 && c.green() < 80 && c.blue() < 80) {
+                hasRed = true;
+                break;
+            }
+        }
+    }
+    QVERIFY2(hasRed, "预览区必须真正绘制本地图片，不能只剩 alt 文本");
+}
+
+void TestMarkdownPreview::imageTagHasResponsiveWidthStyle() {
+    const QString html = MarkdownRenderer::renderToHtml(
+        QByteArray("![图](data:image/png;base64,AAAA)"), MarkdownRenderer::RenderOptions{false, true});
+    QVERIFY2(html.contains(QStringLiteral("max-width:100%")),
+             "img 必须带 max-width:100% 才能在窄预览窗口自适应");
+    QVERIFY2(html.contains(QStringLiteral("<img")), qPrintable(html));
+}
+
+void TestMarkdownPreview::previewImageFitsViewportWidth() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage wide(1000, 80, QImage::Format_RGB32);
+    wide.fill(Qt::blue);
+    QVERIFY(wide.save(dir.filePath("wide.png"), "PNG"));
+    const QString mdPath = dir.filePath("doc.md");
+    QVERIFY(writeFile(mdPath, "![宽图](./wide.png)\n"));
+
+    MainWindow window;
+    window.resize(700, 600);
+    window.show();
+    window.openFile(mdPath);
+    auto* dock = window.findChild<MarkdownPreviewDock*>();
+    QVERIFY(dock);
+    QAction* action = previewToggleAction(&window);
+    QVERIFY(action);
+    action->trigger();
+    auto* browser = dock->findChild<QTextBrowser*>();
+    QVERIFY(browser);
+    QTRY_VERIFY_WITH_TIMEOUT(browser->document()->toHtml().contains(QStringLiteral("data:image")), 3000);
+
+    // 图片的原尺寸 1000px 远超预览视口；文档布局宽度不得溢出视口（无横向滚动）。
+    qApp->processEvents();
+    const int docWidth = static_cast<int>(browser->document()->size().width());
+    const int viewWidth = browser->viewport()->width();
+    QVERIFY2(docWidth <= viewWidth + 20,
+             qPrintable(QStringLiteral("文档宽 %1，视口宽 %2，图片应自适应").arg(docWidth).arg(viewWidth)));
+
+    // 拉宽 dock 后，图片应跟随变宽（双向适配，不卡在缩小后的尺寸）。
+    window.resizeDocks({dock}, {500}, Qt::Horizontal);
+    qApp->processEvents();
+    QTRY_VERIFY_WITH_TIMEOUT(browser->document()->size().width() > docWidth + 40, 1000);
 }
 
 void TestMarkdownPreview::dockStartsHiddenAndActionTogglesIt() {

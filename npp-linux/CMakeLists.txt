@@ -195,6 +195,7 @@ set(APP_SOURCES
     src/utils/JsFormatter.cpp
     src/utils/JsonFormatter.cpp
     src/utils/MarkdownRenderer.cpp
+    src/utils/MarkdownImageFitter.cpp
     src/utils/MarkdownExporter.cpp
     src/utils/StartupNotify.cpp
     src/utils/SingleInstance.cpp

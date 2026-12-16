@@ -1,7 +1,15 @@
 #include "MarkdownPreviewDock.h"
+#include "utils/MarkdownImageFitter.h"
 
+#include <QEvent>
+#include <QImage>
+#include <QTextBlock>
 #include <QTextBrowser>
+#include <QTextCursor>
 #include <QTextDocument>
+#include <QTextFormat>
+#include <QTimer>
+#include <QVector>
 #include <QVBoxLayout>
 
 namespace {
@@ -37,19 +45,21 @@ MarkdownPreviewDock::MarkdownPreviewDock(QWidget* parent)
     setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
     setMinimumWidth(220);
 
-    auto* browser = new QTextBrowser(this);
-    browser->setObjectName(QStringLiteral("markdownPreviewBrowser"));
-    browser->setReadOnly(true);
-    browser->setOpenExternalLinks(false);
-    browser->document()->setDocumentMargin(12);
-    setWidget(browser);
+    _browser = new QTextBrowser(this);
+    _browser->setObjectName(QStringLiteral("markdownPreviewBrowser"));
+    _browser->setReadOnly(true);
+    _browser->setOpenExternalLinks(false);
+    _browser->document()->setDocumentMargin(12);
+    _browser->viewport()->installEventFilter(this);
+    setWidget(_browser);
     applyTheme(false);
 }
 
 void MarkdownPreviewDock::setHtml(const QString& html) {
-    if (auto* browser = findChild<QTextBrowser*>()) {
-        browser->setHtml(html);
-    }
+    if (!_browser) return;
+    _browser->setHtml(html);
+    // setHtml 后布局尚未完成，延迟到下一事件循环再按视口宽度适配图片。
+    QTimer::singleShot(0, this, [this]() { fitImagesToViewport(); });
 }
 
 void MarkdownPreviewDock::showMessage(const QString& message) {
@@ -57,8 +67,27 @@ void MarkdownPreviewDock::showMessage(const QString& message) {
 }
 
 void MarkdownPreviewDock::applyTheme(bool dark) {
-    if (auto* browser = findChild<QTextBrowser*>()) {
-        browser->document()->setDefaultStyleSheet(
+    if (_browser) {
+        _browser->document()->setDefaultStyleSheet(
             QString::fromLatin1(dark ? kDarkStyle : kLightStyle));
     }
+}
+
+bool MarkdownPreviewDock::eventFilter(QObject* watched, QEvent* event) {
+    if (_browser && watched == _browser->viewport() && event->type() == QEvent::Resize) {
+        QTimer::singleShot(0, this, [this]() { fitImagesToViewport(); });
+    }
+    return QDockWidget::eventFilter(watched, event);
+}
+
+void MarkdownPreviewDock::fitImagesToViewport() {
+    if (!_browser || _fittingImages) return;
+    QTextDocument* doc = _browser->document();
+    const int margin = doc->documentMargin() * 2 + 4;
+    const int maxWidth = _browser->viewport()->width() - margin;
+    if (maxWidth < 32) return;
+
+    _fittingImages = true;
+    MarkdownImageFitter::fitImages(doc, maxWidth);
+    _fittingImages = false;
 }
