@@ -40,6 +40,17 @@ QAction* previewToggleAction(QWidget* root) {
     return nullptr;
 }
 
+QVector<QAction*> previewToggleActions(QWidget* root) {
+    QVector<QAction*> result;
+    for (QAction* action : root->findChildren<QAction*>()) {
+        if (action->isCheckable() &&
+            ShortcutManager::cleanActionText(action->text()) == QStringLiteral("Markdown 预览")) {
+            result.append(action);
+        }
+    }
+    return result;
+}
+
 } // namespace
 
 void TestMarkdownPreview::rendersHeadingsAndInlineStyles() {
@@ -147,6 +158,30 @@ void TestMarkdownPreview::rendersLargeDocumentWithinBudget() {
     QVERIFY2(timer.elapsed() < 800, "单遍解析 1 MiB 不应超过 800ms（防止退化回二次复杂度）");
 }
 
+void TestMarkdownPreview::exportOptionsKeepRawHtmlAndImages() {
+    const QByteArray src =
+        "<div class=\"note\">原始 HTML</div>\n\n"
+        "![替代文字](https://example.com/a.png \"图片标题\")\n\n"
+        "[危险](javascript:alert(1))\n";
+    const MarkdownRenderer::RenderOptions options{true, true};
+    const QString html = MarkdownRenderer::renderToHtml(src, options);
+    QVERIFY2(html.contains(QStringLiteral("<div class=\"note\">原始 HTML</div>")),
+             "导出选项必须保留原始 HTML");
+    QVERIFY2(html.contains(QStringLiteral("<img")), "导出选项必须输出 img 标签");
+    QVERIFY2(html.contains(QStringLiteral("src=\"https://example.com/a.png\"")), qPrintable(html));
+    QVERIFY2(html.contains(QStringLiteral("alt=\"替代文字\"")), qPrintable(html));
+    QVERIFY2(html.contains(QStringLiteral("title=\"图片标题\"")), qPrintable(html));
+    QVERIFY2(!html.contains(QStringLiteral("javascript:")), "危险链接在任何选项下都必须过滤");
+}
+
+void TestMarkdownPreview::defaultOptionsKeepPreviewSafety() {
+    const QByteArray src = "<div class=\"note\">原始 HTML</div>\n\n![替代文字](https://example.com/a.png)\n";
+    const QString html = MarkdownRenderer::renderToHtml(src);
+    QVERIFY2(!html.contains(QStringLiteral("<div class=\"note\">")), "预览仍须转义原始 HTML");
+    QVERIFY2(!html.contains(QStringLiteral("<img")), "预览仍须把图片降级为 alt 文本");
+    QVERIFY2(html.contains(QStringLiteral("替代文字")), qPrintable(html));
+}
+
 void TestMarkdownPreview::dockStartsHiddenAndActionTogglesIt() {
     MainWindow window;
     window.show();
@@ -182,6 +217,30 @@ void TestMarkdownPreview::dockOpensAtHalfWindowWidth() {
     // resizeDocks 需等布局事件循环处理，用 QTRY 等待。
     const int expected = window.width() / 2;
     QTRY_VERIFY_WITH_TIMEOUT(qAbs(dock->width() - expected) <= 40, 1000);
+}
+
+void TestMarkdownPreview::closingDockUnchecksActions() {
+    MainWindow window;
+    window.show();
+    auto* dock = window.findChild<MarkdownPreviewDock*>();
+    QVERIFY(dock);
+    QAction* action = previewToggleAction(&window);
+    QVERIFY(action);
+
+    action->trigger();
+    QVERIFY(dock->isVisible());
+    const QVector<QAction*> toggles = previewToggleActions(&window);
+    QVERIFY2(toggles.size() >= 2, "菜单与工具栏都应存在预览开关");
+    for (QAction* toggle : toggles) {
+        QVERIFY2(toggle->isChecked(), "打开预览后所有开关都应选中");
+    }
+
+    // 模拟点击 dock 头部关闭按钮：dock 隐藏后，所有开关必须回到未选中。
+    dock->close();
+    QVERIFY(!dock->isVisible());
+    for (QAction* toggle : toggles) {
+        QVERIFY2(!toggle->isChecked(), "关闭 dock 后开关必须取消选中，不能残留高亮");
+    }
 }
 
 void TestMarkdownPreview::previewFollowsMarkdownAndClearsOnOtherLanguage() {
@@ -230,7 +289,7 @@ void TestMarkdownPreview::oversizedMarkdownShowsHint() {
 
     auto* browser = dock->findChild<QTextBrowser*>();
     QVERIFY(browser);
-    QTRY_VERIFY_WITH_TIMEOUT(browser->toPlainText().contains(QStringLiteral("过大")), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(browser->toPlainText().contains(QStringLiteral("10 MiB")), 3000);
     QVERIFY2(!browser->toPlainText().startsWith(QStringLiteral("aaaa")),
              "超限文档不得进入渲染链路");
 }

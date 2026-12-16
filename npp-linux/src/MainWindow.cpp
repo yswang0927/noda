@@ -5,6 +5,7 @@
 #include "widgets/TitleBar.h"
 #include "widgets/MarkdownPreviewDock.h"
 #include "utils/MarkdownRenderer.h"
+#include "utils/MarkdownExporter.h"
 #include <QStyleOption>
 #include <QPainter>
 #include <QVBoxLayout>
@@ -851,6 +852,18 @@ void MainWindow::setupToolBar() {
     compareDropdown->addAction(_actCompareSvn);
     compareDropdown->addAction(_actCompareFile);
 
+    // Markdown 预览按钮下拉：导出 HTML / PDF（固定浅色主题，仅当前文档）。
+    _actExportHtml = new QAction(QStringLiteral("导出 HTML"), this);
+    _actExportPdf = new QAction(QStringLiteral("导出 PDF"), this);
+    _actExportImage = new QAction(QStringLiteral("导出图片"), this);
+    auto* markdownDropdown = new QMenu(_toolBar);
+    markdownDropdown->addAction(_actExportHtml);
+    markdownDropdown->addAction(_actExportPdf);
+    markdownDropdown->addAction(_actExportImage);
+    connect(_actExportHtml, &QAction::triggered, this, &MainWindow::onExportMarkdownHtml);
+    connect(_actExportPdf, &QAction::triggered, this, &MainWindow::onExportMarkdownPdf);
+    connect(_actExportImage, &QAction::triggered, this, &MainWindow::onExportMarkdownImage);
+
     _toolBar->addSeparator();
     addToggleTool("wrap-text", QStringLiteral("自动换行"), _actWrap, &MainWindow::onToggleWordWrap);
     QAction* showAllTool = addToggleTool("pilcrow", QStringLiteral("显示所有字符"),
@@ -860,7 +873,8 @@ void MainWindow::setupToolBar() {
     addToggleTool("indent-guide", QStringLiteral("显示缩进参考线"), _actShowGuides, &MainWindow::onToggleShowIndentGuides);
     addToggleTool("binary", QStringLiteral("以十六进制查看"), _actViewHex, &MainWindow::onToggleHexView);
     addToggleTool("eye", QStringLiteral("Markdown 预览"), _actMarkdownPreview,
-                  &MainWindow::onToggleMarkdownPreview);
+                  &MainWindow::onToggleMarkdownPreview,
+                  markdownDropdown, "toolMarkdownPreviewButton");
 
     // 「文件对比」是开关型按钮：点击进入比对（选中态），再次点击退出。
     // 菜单 Ctrl+Alt+C / Ctrl+Alt+X 以及选区、Git/SVN、选择文件等入口统一由
@@ -1074,17 +1088,105 @@ void MainWindow::setupMarkdownPreview() {
             }
         });
     }
-    // 从 dock 自身关闭按钮隐藏时，同步菜单/工具栏勾选（阻断避免回环）。
+    // 从 dock 自身关闭按钮隐藏时，同步菜单勾选。不阻断信号：工具栏 action 依赖
+    // 菜单 action 的 toggled 保持同步；setChecked 在值未变时不发信号，回环会自然终止。
     connect(_markdownDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-        if (!_actMarkdownPreview) return;
-        QSignalBlocker block(_actMarkdownPreview);
-        _actMarkdownPreview->setChecked(visible);
+        if (_actMarkdownPreview && _actMarkdownPreview->isChecked() != visible) {
+            _actMarkdownPreview->setChecked(visible);
+        }
     });
 }
 
 void MainWindow::onToggleMarkdownPreview(bool enabled) {
     if (_actMarkdownPreview && _actMarkdownPreview->isChecked() != enabled) {
         _actMarkdownPreview->setChecked(enabled);
+    }
+}
+
+bool MainWindow::exportMarkdown(const QString& path, bool pdf, QString* error) {
+    // 用户在保存对话框里漏写后缀时自动补齐，避免导出无后缀文件。
+    const QString outPath = MarkdownExporter::withDefaultSuffix(
+        path, pdf ? QStringLiteral("pdf") : QStringLiteral("html"));
+    if (outPath.isEmpty()) {
+        if (error) *error = QStringLiteral("导出路径为空。");
+        return false;
+    }
+
+    EditorView* editor = _tabManager ? _tabManager->currentEditor() : nullptr;
+    if (!editor) {
+        if (error) *error = QStringLiteral("没有打开的文档，无法导出。");
+        return false;
+    }
+    if (editor->currentLanguage() != "markdown") {
+        if (error) *error = QStringLiteral("当前文档不是 Markdown 文档，无法导出。");
+        return false;
+    }
+
+    const sptr_t len = editor->send(SCI_GETLENGTH);
+    QByteArray text(static_cast<qsizetype>(len) + 1, Qt::Uninitialized);
+    if (len > 0) {
+        editor->send(SCI_GETTEXT, len + 1, reinterpret_cast<sptr_t>(text.data()));
+    }
+    text.chop(1);
+    return pdf ? MarkdownExporter::exportPdf(text, outPath, error)
+               : MarkdownExporter::exportHtml(text, outPath, error);
+}
+
+bool MainWindow::exportMarkdownImage(const QString& path, QString* error) {
+    const QString outPath = MarkdownExporter::withDefaultSuffix(path, QStringLiteral("png"));
+    if (outPath.isEmpty()) {
+        if (error) *error = QStringLiteral("导出路径为空。");
+        return false;
+    }
+    EditorView* editor = _tabManager ? _tabManager->currentEditor() : nullptr;
+    if (!editor) {
+        if (error) *error = QStringLiteral("没有打开的文档，无法导出。");
+        return false;
+    }
+    if (editor->currentLanguage() != "markdown") {
+        if (error) *error = QStringLiteral("当前文档不是 Markdown 文档，无法导出。");
+        return false;
+    }
+
+    const sptr_t len = editor->send(SCI_GETLENGTH);
+    QByteArray text(static_cast<qsizetype>(len) + 1, Qt::Uninitialized);
+    if (len > 0) {
+        editor->send(SCI_GETTEXT, len + 1, reinterpret_cast<sptr_t>(text.data()));
+    }
+    text.chop(1);
+    return MarkdownExporter::exportPng(text, outPath, error);
+}
+
+void MainWindow::onExportMarkdownHtml() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出 Markdown 为 HTML"), QString(),
+        QStringLiteral("HTML 网页 (*.html *.htm)"), nullptr, QFileDialog::DontUseNativeDialog);
+    if (path.isEmpty()) return;
+    QString error;
+    if (!exportMarkdown(path, false, &error)) {
+        QMessageBox::warning(this, QStringLiteral("导出失败"), error);
+    }
+}
+
+void MainWindow::onExportMarkdownPdf() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出 Markdown 为 PDF"), QString(),
+        QStringLiteral("PDF 文件 (*.pdf)"), nullptr, QFileDialog::DontUseNativeDialog);
+    if (path.isEmpty()) return;
+    QString error;
+    if (!exportMarkdown(path, true, &error)) {
+        QMessageBox::warning(this, QStringLiteral("导出失败"), error);
+    }
+}
+
+void MainWindow::onExportMarkdownImage() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出 Markdown 为图片"), QString(),
+        QStringLiteral("PNG 图片 (*.png)"), nullptr, QFileDialog::DontUseNativeDialog);
+    if (path.isEmpty()) return;
+    QString error;
+    if (!exportMarkdownImage(path, &error)) {
+        QMessageBox::warning(this, QStringLiteral("导出失败"), error);
     }
 }
 
@@ -1116,7 +1218,7 @@ void MainWindow::onMarkdownRefreshTimeout() {
     text.chop(1); // 去掉 Scintilla 写入的结尾 NUL
     if (text.size() > static_cast<qsizetype>(MarkdownRenderer::kMaxInputBytes)) {
         _markdownDock->showMessage(LocalizationManager::instance().translate(
-            QStringLiteral("文件过大（超过 2 MiB），已暂停 Markdown 预览。")));
+            QStringLiteral("文件过大（超过 10 MiB），已暂停 Markdown 预览。")));
         return;
     }
 

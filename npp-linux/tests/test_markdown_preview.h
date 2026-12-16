@@ -16,8 +16,11 @@ private slots:
     void rejectsOversizedInput();
     void emptyInputReturnsEmptyHtml();
     void rendersLargeDocumentWithinBudget();
+    void exportOptionsKeepRawHtmlAndImages();
+    void defaultOptionsKeepPreviewSafety();
     void dockStartsHiddenAndActionTogglesIt();
     void dockOpensAtHalfWindowWidth();
+    void closingDockUnchecksActions();
     void previewFollowsMarkdownAndClearsOnOtherLanguage();
     void oversizedMarkdownShowsHint();
 };

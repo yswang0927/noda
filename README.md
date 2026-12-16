@@ -161,8 +161,11 @@ and tuned for Linux** — not bolted on through plugins or a compatibility layer
       The toolbar button is a dropdown toggle — click again to leave comparison mode (`Ctrl+Alt+X`).
 - [x] Ignore whitespace / case / EOL options, runtime English ⇄ Chinese switching,
       one-time migration of legacy settings after the rename.
-- [x] Markdown preview dock with GFM support, safe HTML/URL handling and a 2 MiB guard;
+- [x] Markdown preview dock with GFM support, safe HTML/URL handling and a 10 MiB guard;
       toggled from View menu or toolbar (`Ctrl+Shift+M`).
+- [x] Export the current Markdown document to a standalone light-theme HTML page (raw HTML and
+      images preserved), an A4 portrait PDF, or a 960px-wide lossless PNG image (auto height),
+      from the preview button's dropdown menu.
 
 ## Quick start (from source)
 

@@ -63,6 +63,12 @@ public:
     // 文件对话框回调与回归测试共用同一入口，测试因而可以绕开模态对话框。失败返回 false。
     bool compareWithFilePath(const QString& path, EditorView* current);
 
+    // 把当前 Markdown 文档导出到指定路径；pdf=false 导出 HTML，true 导出 PDF。
+    // 供「导出」下拉菜单槽与回归测试共用，测试可绕开 QFileDialog。
+    bool exportMarkdown(const QString& path, bool pdf, QString* error = nullptr);
+    // 导出当前 Markdown 为无损 PNG 图片（960px 宽、自适应高度）。
+    bool exportMarkdownImage(const QString& path, QString* error = nullptr);
+
     // 处理来自 IPC（其他进程尝试打开文件）的文件列表，在原有标签管理器中打开并激活窗口
     void openFilesFromIpc(const QStringList& files);
 
@@ -245,6 +251,9 @@ private slots:
     void onCursorChanged(int line, int col);
     void onToggleMarkdownPreview(bool enabled);
     void onMarkdownRefreshTimeout();
+    void onExportMarkdownHtml();
+    void onExportMarkdownPdf();
+    void onExportMarkdownImage();
     void onFileChangedOnDisk(const QString& path);
 
 private:
@@ -335,6 +344,9 @@ private:
     // Markdown 预览：dock 只展示，渲染在 QtConcurrent 工作线程完成。
     MarkdownPreviewDock* _markdownDock{nullptr};
     QAction* _actMarkdownPreview{nullptr};
+    QAction* _actExportHtml{nullptr};
+    QAction* _actExportPdf{nullptr};
+    QAction* _actExportImage{nullptr};
     QTimer* _markdownRefreshTimer{nullptr};
     QFutureWatcher<QString>* _markdownWatcher{nullptr};
     QMetaObject::Connection _markdownTextConn;

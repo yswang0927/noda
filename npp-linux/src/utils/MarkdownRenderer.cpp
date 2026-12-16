@@ -67,7 +67,8 @@ const char* alignAttribute(MD_ALIGN align) {
 // 单遍 HTML 输出器：所有回调只做追加，无中间树、无正则回溯。
 class HtmlRenderer {
 public:
-    explicit HtmlRenderer(size_t reserveBytes) {
+    HtmlRenderer(size_t reserveBytes, const RenderOptions& options)
+        : _options(options) {
         const size_t cap = 8u * 1024u * 1024u;
         _out.reserve(reserveBytes < cap ? reserveBytes : cap);
     }
@@ -87,7 +88,7 @@ public:
         return 0;
     }
     static int leaveSpan(MD_SPANTYPE type, void* detail, void* ud) {
-        static_cast<HtmlRenderer*>(ud)->onLeaveSpan(type);
+        static_cast<HtmlRenderer*>(ud)->onLeaveSpan(type, detail);
         return 0;
     }
     static int onText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* ud) {
@@ -248,6 +249,8 @@ private:
     }
 
     void onEnterSpan(MD_SPANTYPE type, void* detail) {
+        // 捕获图片 alt 期间，内部 span 标签不写入 HTML（alt 是纯文本语义）。
+        if (!_imgStack.empty() && type != MD_SPAN_IMG) return;
         switch (type) {
         case MD_SPAN_EM:
             _out += "<em>";
@@ -290,13 +293,30 @@ private:
             if (d) _out += "<sup>" + std::to_string(d->id) + "</sup>";
             break;
         }
+        case MD_SPAN_IMG: {
+            if (!_options.renderImages) {
+                // 预览：不输出标签，alt 文本由 text 回调自然呈现，避免外部资源加载。
+                break;
+            }
+            const auto* d = static_cast<const MD_SPAN_IMG_DETAIL*>(detail);
+            ImageFrame frame;
+            if (d) {
+                frame.src = attributeText(d->src);
+                frame.title = attributeText(d->title);
+                frame.safe = isSafeUrl(frame.src);
+            }
+            _imgStack.push_back(std::move(frame));
+            // alt 文本由后续 text 回调写入栈顶；leave 时统一输出 <img>。
+            break;
+        }
         default:
-            // IMG 不输出标签：alt 文本由 text 回调自然呈现，避免外部资源加载。
             break;
         }
     }
 
-    void onLeaveSpan(MD_SPANTYPE type) {
+    void onLeaveSpan(MD_SPANTYPE type, void* detail) {
+        Q_UNUSED(detail);
+        if (!_imgStack.empty() && type != MD_SPAN_IMG) return;
         switch (type) {
         case MD_SPAN_EM: _out += "</em>"; break;
         case MD_SPAN_STRONG: _out += "</strong>"; break;
@@ -311,11 +331,47 @@ private:
             if (safe) _out += "</a>";
             break;
         }
+        case MD_SPAN_IMG: {
+            if (_imgStack.empty()) break;
+            ImageFrame frame = std::move(_imgStack.back());
+            _imgStack.pop_back();
+            // 图片必须嵌套完整才输出标签；完整性由 md4c 保证。
+            if (frame.safe) {
+                _out += "<img src=\"";
+                appendEscaped(_out, frame.src.data(), static_cast<MD_SIZE>(frame.src.size()));
+                _out += "\" alt=\"";
+                appendEscaped(_out, frame.alt.data(), static_cast<MD_SIZE>(frame.alt.size()));
+                _out += '"';
+                if (!frame.title.empty()) {
+                    _out += " title=\"";
+                    appendEscaped(_out, frame.title.data(), static_cast<MD_SIZE>(frame.title.size()));
+                    _out += '"';
+                }
+                _out += '>';
+            } else {
+                // 危险协议：降级为 alt 文本，不注入 <img>。
+                appendEscaped(_out, frame.alt.data(), static_cast<MD_SIZE>(frame.alt.size()));
+            }
+            break;
+        }
         default: break;
         }
     }
 
     void onTextChunk(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size) {
+        // 图片 alt 捕获：所有 alt 文本写入栈顶，不进入 HTML 输出流。
+        if (!_imgStack.empty()) {
+            if ((type == MD_TEXT_NORMAL || type == MD_TEXT_CODE ||
+                 type == MD_TEXT_LATEXMATH || type == MD_TEXT_NULLCHAR) && text && size) {
+                appendEscaped(_imgStack.back().alt, text, size);
+            } else if (type == MD_TEXT_ENTITY && text && size) {
+                _imgStack.back().alt.append(text, size);
+            } else if (type == MD_TEXT_SOFTBR || type == MD_TEXT_BR) {
+                _imgStack.back().alt += ' ';
+            }
+            return;
+        }
+
         switch (type) {
         case MD_TEXT_NORMAL:
         case MD_TEXT_CODE:
@@ -336,31 +392,49 @@ private:
             _out += '\n';
             break;
         case MD_TEXT_HTML:
-            // 已开启 MD_FLAG_NOHTML，兜底仍按文本转义，绝不原样注入。
-            appendEscaped(_out, text, size);
+            if (_options.allowRawHtml) {
+                if (text && size) _out.append(text, size);
+            } else {
+                // 预览安全策略：原始 HTML 一律按文本转义，绝不原样注入。
+                appendEscaped(_out, text, size);
+            }
             break;
         default:
             break;
         }
     }
 
+    struct ImageFrame {
+        std::string src;
+        std::string title;
+        std::string alt;
+        bool safe{false};
+    };
+
     std::string _out;
     std::vector<bool> _linkStack;
+    std::vector<ImageFrame> _imgStack;
+    RenderOptions _options;
 };
 
 } // namespace
 
 QString renderToHtml(const QByteArray& markdownUtf8) {
+    return renderToHtml(markdownUtf8, RenderOptions{});
+}
+
+QString renderToHtml(const QByteArray& markdownUtf8, const RenderOptions& options) {
     if (markdownUtf8.isEmpty() ||
         markdownUtf8.size() > static_cast<qsizetype>(kMaxInputBytes)) {
         return {};
     }
 
-    HtmlRenderer renderer(static_cast<size_t>(markdownUtf8.size()) * 2);
+    HtmlRenderer renderer(static_cast<size_t>(markdownUtf8.size()) * 2, options);
 
     MD_PARSER parser{};
     parser.abi_version = 0;
-    parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML;
+    // 预览默认禁用原始 HTML；导出时放开，由 HtmlRenderer 决定原样输出。
+    parser.flags = MD_DIALECT_GITHUB | (options.allowRawHtml ? 0u : MD_FLAG_NOHTML);
     parser.enter_block = &HtmlRenderer::enterBlock;
     parser.leave_block = &HtmlRenderer::leaveBlock;
     parser.enter_span = &HtmlRenderer::enterSpan;

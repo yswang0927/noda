@@ -26,6 +26,7 @@
 #include "test_diff_engine.h"
 #include "test_update.h"
 #include "test_markdown_preview.h"
+#include "test_markdown_exporter.h"
 
 int main(int argc, char* argv[]) {
     // 强制隔离测试沙箱：无论外部是否提供 XDG_CONFIG_HOME，都确保指向独立的空目录，
@@ -116,6 +117,9 @@ int main(int argc, char* argv[]) {
     resetConfigSandbox();
     TestMarkdownPreview testMarkdownPreview;
     failures += QTest::qExec(&testMarkdownPreview, argc, argv);
+    resetConfigSandbox();
+    TestMarkdownExporter testMarkdownExporter;
+    failures += QTest::qExec(&testMarkdownExporter, argc, argv);
 
     return failures == 0 ? 0 : 1;
 }
