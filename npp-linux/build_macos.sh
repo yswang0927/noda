@@ -34,10 +34,37 @@ done
 
 mkdir -p "${BUILD_DIR}" "${DIST_DIR}"
 
-# 利用现有 PNG 图标生成 macOS .icns（macOS 原生自带 iconutil）
+# 从 macOS 专用母图生成 .icns。母图自带圆角底层，不能复用 Linux 的透明 app_N.png。
 ICONS_DIR="${SCRIPT_DIR}/resources/icons"
+MACOS_MASTER="${ICONS_DIR}/app_master_macos_1024.png"
 ICONSET_DIR="${BUILD_DIR}/noda.iconset"
-if [[ -f "${ICONS_DIR}/app_256.png" ]] && command -v iconutil &> /dev/null; then
+if ! command -v iconutil &> /dev/null; then
+    echo "警告: 未找到 iconutil，跳过 .icns 生成，.app 将使用系统默认图标。" >&2
+elif [[ -f "${MACOS_MASTER}" ]]; then
+    if ! command -v sips &> /dev/null; then
+        echo "错误: 找到 macOS 图标母图但缺少 sips，无法生成 .icns。" >&2
+        exit 1
+    fi
+    rm -rf "${ICONSET_DIR}"
+    mkdir -p "${ICONSET_DIR}"
+    render_macos_icon() {
+        local side="$1" name="$2"
+        sips -z "${side}" "${side}" "${MACOS_MASTER}" --out "${ICONSET_DIR}/${name}" > /dev/null
+    }
+    render_macos_icon 16   icon_16x16.png
+    render_macos_icon 32   icon_16x16@2x.png
+    render_macos_icon 32   icon_32x32.png
+    render_macos_icon 64   icon_32x32@2x.png
+    render_macos_icon 128  icon_128x128.png
+    render_macos_icon 256  icon_128x128@2x.png
+    render_macos_icon 256  icon_256x256.png
+    render_macos_icon 512  icon_256x256@2x.png
+    render_macos_icon 512  icon_512x512.png
+    # 最大尺寸直接复制母图，避免二次重采样损失细节
+    cp "${MACOS_MASTER}" "${ICONSET_DIR}/icon_512x512@2x.png"
+    iconutil -c icns "${ICONSET_DIR}" -o "${BUILD_DIR}/noda.icns"
+elif [[ -f "${ICONS_DIR}/app_256.png" ]]; then
+    # 兼容回退：仓库中尚无 macOS 母图时沿用旧的 Linux 派生 PNG
     rm -rf "${ICONSET_DIR}"
     mkdir -p "${ICONSET_DIR}"
     cp "${ICONS_DIR}/app_16.png"  "${ICONSET_DIR}/icon_16x16.png"
@@ -48,6 +75,8 @@ if [[ -f "${ICONS_DIR}/app_256.png" ]] && command -v iconutil &> /dev/null; then
     cp "${ICONS_DIR}/app_256.png" "${ICONSET_DIR}/icon_128x128@2x.png"
     cp "${ICONS_DIR}/app_256.png" "${ICONSET_DIR}/icon_256x256.png"
     iconutil -c icns "${ICONSET_DIR}" -o "${BUILD_DIR}/noda.icns"
+else
+    echo "警告: 未找到 macOS 图标母图，跳过 .icns 生成。" >&2
 fi
 
 CMAKE_EXTRA_ARGS=()
