@@ -259,7 +259,9 @@ private slots:
 private:
     // 用独立只读副本创建并展示双栏比对视图；文件/选区/VCS 三种入口共用。
     bool createCompareView(const std::string& textA, const std::string& textB,
-                           const std::string& langA, const std::string& langB);
+                           const std::string& langA, const std::string& langB,
+                           const QString& titleA = QString(), const QString& titleB = QString(),
+                           const QString& tooltipA = QString(), const QString& tooltipB = QString());
     // 通过 QProcess 调系统 git / svn 读取版本内容，零链接依赖。
     static QString vcsContent(const QString& filePath, bool git);
     void compareWithVcs(bool git);

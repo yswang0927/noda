@@ -240,6 +240,8 @@ const QHash<QString, QString>& extraDictionary() {
         {QStringLiteral("导出 HTML"), QStringLiteral("Export HTML")},
         {QStringLiteral("导出 PDF"), QStringLiteral("Export PDF")},
         {QStringLiteral("导出图片"), QStringLiteral("Export Image")},
+        {QStringLiteral("已替换差异块（仅影响比对视图，不写回文件）"),
+         QStringLiteral("Diff block replaced (compare view only, file not modified)")},
         {QStringLiteral("导出 Markdown 为 HTML"), QStringLiteral("Export Markdown as HTML")},
         {QStringLiteral("导出 Markdown 为 PDF"), QStringLiteral("Export Markdown as PDF")},
         {QStringLiteral("导出 Markdown 为图片"), QStringLiteral("Export Markdown as Image")},

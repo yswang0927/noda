@@ -2134,7 +2134,11 @@ void MainWindow::onCompareFiles() {
     if (!edA || !edB) return;
 
     createCompareView(edA->currentTextUtf8(), edB->currentTextUtf8(),
-                      edA->currentLanguage(), edB->currentLanguage());
+                      edA->currentLanguage(), edB->currentLanguage(),
+                      QString::fromStdString(edA->buffer()->getFileName()),
+                      QString::fromStdString(edB->buffer()->getFileName()),
+                      QString::fromStdString(edA->buffer()->getFilePath()),
+                      QString::fromStdString(edB->buffer()->getFilePath()));
 }
 
 void MainWindow::onCompareSelection() {
@@ -2155,8 +2159,13 @@ void MainWindow::onCompareSelection() {
         return;
     }
     // 未选区的一侧退化为全文，避免误比对空串。
+    const QString suffix = l10n(QStringLiteral("（选区）"));
     createCompareView(edA->selectedTextUtf8(), edB->selectedTextUtf8(),
-                      edA->currentLanguage(), edB->currentLanguage());
+                      edA->currentLanguage(), edB->currentLanguage(),
+                      QString::fromStdString(edA->buffer()->getFileName()) + suffix,
+                      QString::fromStdString(edB->buffer()->getFileName()) + suffix,
+                      QString::fromStdString(edA->buffer()->getFilePath()),
+                      QString::fromStdString(edB->buffer()->getFilePath()));
 }
 
 void MainWindow::onCompareWithFile() {
@@ -2190,7 +2199,11 @@ bool MainWindow::compareWithFilePath(const QString& path, EditorView* current) {
     }
     // 当前文档在左、所选文件在右；复用独立只读副本链路，不改动任何标签页。
     return createCompareView(current->currentTextUtf8(), other.currentTextUtf8(),
-                             current->currentLanguage(), other.currentLanguage());
+                             current->currentLanguage(), other.currentLanguage(),
+                             QString::fromStdString(current->buffer()->getFileName()),
+                             QFileInfo(path).fileName(),
+                             QString::fromStdString(current->buffer()->getFilePath()),
+                             QFileInfo(path).absoluteFilePath());
 }
 
 QString MainWindow::vcsContent(const QString& filePath, bool git) {
@@ -2230,8 +2243,12 @@ void MainWindow::compareWithVcs(bool git) {
         statusBar()->showMessage(l10n(QStringLiteral("无法读取版本内容（命令不可用或文件不在版本库中）")), 5000);
         return;
     }
+    const QString versionLabel = l10n(git ? QStringLiteral("Git HEAD")
+                                          : QStringLiteral("SVN BASE"));
     createCompareView(base.toStdString(), ed->currentTextUtf8(),
-                      ed->currentLanguage(), ed->currentLanguage());
+                      ed->currentLanguage(), ed->currentLanguage(),
+                      versionLabel, QString::fromStdString(ed->buffer()->getFileName()),
+                      versionLabel, QString::fromStdString(ed->buffer()->getFilePath()));
 }
 
 void MainWindow::onCompareGitHead() { compareWithVcs(true); }
@@ -2239,7 +2256,9 @@ void MainWindow::onCompareSvnBase() { compareWithVcs(false); }
 
 // 文件 / 选区 / VCS 三种比对入口共用的视图创建。返回 false 表示被护栏拒绝。
 bool MainWindow::createCompareView(const std::string& textA, const std::string& textB,
-                                   const std::string& langA, const std::string& langB) {
+                                   const std::string& langA, const std::string& langB,
+                                   const QString& titleA, const QString& titleB,
+                                   const QString& tooltipA, const QString& tooltipB) {
     // 大文件护栏：单侧 16MB 以上直接拒绝。超过 256KB 的部分由 CompareWidget 走工作线程。
     constexpr size_t kMaxCompareBytes = 16 * 1024 * 1024;
     if (textA.size() > kMaxCompareBytes || textB.size() > kMaxCompareBytes) {
@@ -2264,6 +2283,7 @@ bool MainWindow::createCompareView(const std::string& textA, const std::string& 
     _compareEdB->applyLanguage(langB);
 
     _compareWidget = new CompareWidget(_compareEdA, _compareEdB, _prefs.darkMode, this);
+    _compareWidget->setTitles(titleA, titleB, tooltipA, tooltipB);
     connect(_compareWidget, &CompareWidget::diffNavigated, this, [this](int cur, int total) {
         if (!_compareWidget) return;
         if (total > 0) {
@@ -2283,6 +2303,8 @@ bool MainWindow::createCompareView(const std::string& textA, const std::string& 
     });
     connect(_compareWidget, &CompareWidget::closeCompareRequested,
             this, &MainWindow::onCloseCompare);
+    connect(_compareWidget, &CompareWidget::diffReplaceNotice, this,
+            [this](const QString& message) { statusBar()->showMessage(message, 6000); });
 
     switchCentralWidget(_compareWidget);
 

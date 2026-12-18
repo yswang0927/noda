@@ -17,6 +17,11 @@ private slots:
     void worstCaseAllLinesDifferentIsBounded();
     void shiftedFileUsesAnchorsAndIsFast();
     void compareWidgetRendersMarkersAndAnnotations();
+    void compareWidgetUsesFullLineBackgroundMarkers();
+    void compareWidgetUsesNoTriangleMarkers();
+    void annotationPlaceholderLinesMatchDiffGap();
+    void scrollSyncUsesDocumentLinesWithAnnotations();
+    void compareWidgetMarginClickReplacesDiffBlock();
     void compareWidgetIgnoreOptions();
     void mainWindowCompareActions();
     // P.7：极速哈希 / 块移动
@@ -38,6 +43,8 @@ private slots:
     void compareMenuIsGroupedAndToolbarHasNavigationButtons();
     void toolbarDropdownsAndFileCompareEntry();
     void compareWithSelectedFileUsesCurrentDocument();
+    void compareViewShowsFileNamesForBothSides();
+    void diffNavigationScrollsToDifference();
     void showSymbolDropdownMatchesUpstream();
     void npcAndCcUniEolTogglesSetRepresentations();
     void dropdownMenuButtonStyled();

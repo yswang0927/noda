@@ -1,7 +1,11 @@
 #include "test_diff_engine.h"
 #include "utils/DiffEngine.h"
+#include "EditorView.h"
+#include "widgets/CompareWidget.h"
+#include <Scintilla.h>
 #include <QCheckBox>
 #include <QElapsedTimer>
+#include <QLabel>
 #include <QSignalSpy>
 #include <QPoint>
 #include <QAction>
@@ -11,6 +15,7 @@
 #include <QPointer>
 #include <QMenu>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QToolBar>
 #include <QToolButton>
 #include "widgets/DiffMiniMap.h"
@@ -245,6 +250,133 @@ void TestDiffEngine::compareWidgetRendersMarkersAndAnnotations()
         QCOMPARE(edB->send(SCI_MARKERGET, 2), 0);
     }
 
+    delete edA;
+    delete edB;
+}
+
+void TestDiffEngine::compareWidgetUsesFullLineBackgroundMarkers()
+{
+    auto* edA = new EditorView();
+    auto* edB = new EditorView();
+    edA->setTextFromUtf8("Line 1\nLine 2 to modify\nLine 3\n");
+    edB->setTextFromUtf8("Line 1\nLine 2 modified!\nLine inserted\nLine 3\n");
+    {
+        CompareWidget cmpWidget(edA, edB);
+        // 差异行应带有整行背景 marker（IDEA 风格色块），而不只是小图标。
+        const sptr_t maskA = edA->send(SCI_MARKERGET, 1);
+        QVERIFY2(maskA & (sptr_t(1) << CompareWidget::MARK_DIFF_LINE_MODIFY),
+                 "修改行必须有整行背景色块");
+        const sptr_t maskB = edB->send(SCI_MARKERGET, 1);
+        QVERIFY2(maskB & (sptr_t(1) << CompareWidget::MARK_DIFF_LINE_MODIFY), "B 侧修改行也必须有背景色块");
+        const sptr_t maskBAdd = edB->send(SCI_MARKERGET, 2);
+        QVERIFY2(maskBAdd & (sptr_t(1) << CompareWidget::MARK_DIFF_LINE_ADD), "新增行必须有整行背景色块");
+
+        // margin 3 专用于差异操作箭头：敏感且可见。
+        QVERIFY2(edA->send(SCI_GETMARGINSENSITIVEN, 3) != 0, "差异操作 margin 必须可点击");
+        QVERIFY2(edA->send(SCI_GETMARGINWIDTHN, 3) > 0, "差异操作 margin 必须有宽度");
+    }
+    delete edA;
+    delete edB;
+}
+
+void TestDiffEngine::compareWidgetUsesNoTriangleMarkers()
+{
+    auto* edA = new EditorView();
+    auto* edB = new EditorView();
+    edA->setTextFromUtf8("Line 1\nLine 2 moved\nLine 3\n");
+    edB->setTextFromUtf8("Line 3\nLine 1\nLine 2 moved\n");
+    {
+        CompareWidget cmpWidget(edA, edB);
+        // 用户在行号栏看到的三角形无法点击，必须移除：移动行改用整行背景色块标识。
+        const int movedSymbol = static_cast<int>(edA->send(SCI_MARKERSYMBOLDEFINED,
+                                                           CompareWidget::MARK_DIFF_MOVED));
+        QVERIFY2(movedSymbol != SC_MARK_ARROW && movedSymbol != SC_MARK_SHORTARROW,
+                 "移动行标记不得使用三角形箭头符号");
+        const int acceptBSymbol = static_cast<int>(edA->send(SCI_MARKERSYMBOLDEFINED,
+                                                             CompareWidget::MARK_DIFF_ACCEPT_B));
+        const int acceptASymbol = static_cast<int>(edA->send(SCI_MARKERSYMBOLDEFINED,
+                                                             CompareWidget::MARK_DIFF_ACCEPT_A));
+        QVERIFY2(acceptBSymbol != SC_MARK_ARROW && acceptBSymbol != SC_MARK_SHORTARROW,
+                 "A 侧接受标记不得使用三角形箭头符号");
+        QVERIFY2(acceptASymbol != SC_MARK_ARROW && acceptASymbol != SC_MARK_SHORTARROW,
+                 "B 侧接受标记不得使用三角形箭头符号");
+    }
+    delete edA;
+    delete edB;
+}
+
+void TestDiffEngine::annotationPlaceholderLinesMatchDiffGap()
+{
+    auto* edA = new EditorView();
+    auto* edB = new EditorView();
+    edA->setTextFromUtf8("L1\nL2\nL3\n");
+    edB->setTextFromUtf8("L1\nINS1\nINS2\nL2\nL3\n");
+    {
+        CompareWidget cmpWidget(edA, edB);
+        // B 侧在 L1 与 L2 之间插入 2 行；A 侧需要恰好 2 个占位显示行来对齐。
+        const sptr_t annotationLines = edA->send(SCI_ANNOTATIONGETLINES, 0);
+        QVERIFY2(annotationLines == 2,
+                 qPrintable(QStringLiteral("A 侧第 0 行 annotation 行数应为 2，实际 %1").arg(annotationLines)));
+    }
+    delete edA;
+    delete edB;
+}
+
+void TestDiffEngine::scrollSyncUsesDocumentLinesWithAnnotations()
+{
+    auto* edA = new EditorView();
+    auto* edB = new EditorView();
+    // 足够长的文档才能真实滚动；B 在第 10 行后插入 2 行。
+    std::string a, b;
+    for (int i = 0; i < 40; ++i) {
+        b += "L" + std::to_string(i) + "\n";
+        if (i == 9) b += "INS1\nINS2\n";
+        a += "L" + std::to_string(i) + "\n";
+    }
+    edA->setTextFromUtf8(a);
+    edB->setTextFromUtf8(b);
+    {
+        CompareWidget cmpWidget(edA, edB);
+        // A 滚到 display line 20（= doc line 20，无 annotation 在前）；B 对应 doc line 22。
+        edA->send(SCI_SETFIRSTVISIBLELINE, 20);
+        emit edA->verticalScrollBar()->valueChanged(20);
+
+        const sptr_t topADisplay = edA->send(SCI_GETFIRSTVISIBLELINE);
+        const sptr_t topADoc = edA->send(SCI_DOCLINEFROMVISIBLE, topADisplay);
+        // A 侧因占位 annotation，display 20 对应 doc 18；B 侧对应 doc 20（18 + 2 插入行）。
+        QVERIFY2(topADoc == 18, qPrintable(QStringLiteral("A 顶部文档行应为 18，实际 %1").arg(topADoc)));
+        const sptr_t topBDisplay = edB->send(SCI_GETFIRSTVISIBLELINE);
+        const sptr_t topBDoc = edB->send(SCI_DOCLINEFROMVISIBLE, topBDisplay);
+        QVERIFY2(topBDoc == 20,
+                 qPrintable(QStringLiteral("B 侧顶部文档行应为 20，实际 %1").arg(topBDoc)));
+    }
+    delete edA;
+    delete edB;
+}
+
+void TestDiffEngine::compareWidgetMarginClickReplacesDiffBlock()
+{
+    auto* edA = new EditorView();
+    auto* edB = new EditorView();
+    edA->setTextFromUtf8("Line 1\nold value\nLine 3\n");
+    edB->setTextFromUtf8("Line 1\nnew value\nLine 3\n");
+    {
+        CompareWidget cmpWidget(edA, edB);
+        QCOMPARE(cmpWidget.totalDiffCount(), 1);
+        QSignalSpy noticeSpy(&cmpWidget, &CompareWidget::diffReplaceNotice);
+
+        // 点击 A 侧差异行的箭头：把 B 侧对应行替换到 A 侧（副本内）。
+        const sptr_t linePos = edA->send(SCI_POSITIONFROMLINE, 1);
+        emit edA->marginClicked(linePos, Scintilla::KeyMod(), 3);
+
+        QVERIFY2(!noticeSpy.isEmpty(), "替换后必须提示仅影响比对视图");
+        QVERIFY2(edA->currentTextUtf8().find("new value") != std::string::npos,
+                 "点击箭头后 A 侧副本应被替换为 B 侧内容");
+        QVERIFY2(edA->currentTextUtf8().find("old value") == std::string::npos,
+                 "旧内容应被替换掉");
+        // 只影响副本：B 侧不变
+        QVERIFY(edB->currentTextUtf8().find("new value") != std::string::npos);
+    }
     delete edA;
     delete edB;
 }
@@ -857,6 +989,123 @@ void TestDiffEngine::compareWithSelectedFileUsesCurrentDocument()
     // 原标签页内容未被改动
     QCOMPARE(QString::fromStdString(ed->currentTextUtf8()),
              QStringLiteral("head\nCURRENT\ntail\n"));
+}
+
+// 比对视图两侧必须显示各自来源文件名，完整路径放 tooltip。
+void TestDiffEngine::compareViewShowsFileNamesForBothSides()
+{
+    // 直接入口：CompareWidget 自身暴露标题标签，供各入口统一设置。
+    {
+        auto* edA = new EditorView();
+        auto* edB = new EditorView();
+        edA->setTextFromUtf8("a\n");
+        edB->setTextFromUtf8("b\n");
+        CompareWidget cmp(edA, edB);
+        auto* labelA = cmp.findChild<QLabel*>("compareTitleA");
+        auto* labelB = cmp.findChild<QLabel*>("compareTitleB");
+        QVERIFY2(labelA && labelB, "双侧文件名标题标签必须存在");
+        cmp.setTitles(QStringLiteral("left.cpp"), QStringLiteral("right.cpp"),
+                      QStringLiteral("/tmp/left.cpp"), QStringLiteral("/tmp/right.cpp"));
+        QCOMPARE(labelA->text(), QStringLiteral("left.cpp"));
+        QCOMPARE(labelB->text(), QStringLiteral("right.cpp"));
+        QCOMPARE(labelA->toolTip(), QStringLiteral("/tmp/left.cpp"));
+        QCOMPARE(labelB->toolTip(), QStringLiteral("/tmp/right.cpp"));
+        delete edA;
+        delete edB;
+    }
+
+    // 入口一：与文件比对——左侧为当前文档名，右侧为所选文件名。
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString otherPath = dir.filePath("other.cpp");
+        QFile f(otherPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("head\nFROM_FILE\ntail\n");
+        f.close();
+
+        MainWindow win;
+        win.show();
+        auto* tabMgr = win.findChild<TabManager*>();
+        QVERIFY(tabMgr != nullptr);
+        auto* ed = tabMgr->currentEditor();
+        QVERIFY(ed != nullptr);
+        ed->setTextFromUtf8("head\nCURRENT\ntail\n");
+
+        QVERIFY(win.compareWithFilePath(otherPath, ed));
+        auto* cmp = win.findChild<CompareWidget*>();
+        QVERIFY(cmp != nullptr);
+        auto* labelA = cmp->findChild<QLabel*>("compareTitleA");
+        auto* labelB = cmp->findChild<QLabel*>("compareTitleB");
+        QVERIFY(labelA && labelB);
+        QCOMPARE(labelB->text(), QStringLiteral("other.cpp"));
+        QCOMPARE(labelB->toolTip(), otherPath);
+        QVERIFY2(!labelA->text().isEmpty(), "左侧当前文档名不能为空");
+    }
+
+    // 入口二：两个标签比对——左右标题分别为两个缓冲区文件名。
+    {
+        MainWindow win;
+        win.show();
+        auto* tabMgr = win.findChild<TabManager*>();
+        QVERIFY(tabMgr != nullptr);
+        tabMgr->createNewTab();
+        auto* ed1 = tabMgr->editorAt(0);
+        auto* ed2 = tabMgr->editorAt(1);
+        QVERIFY(ed1 && ed2);
+        ed1->setTextFromUtf8("hello\n");
+        ed2->setTextFromUtf8("hello\nworld\n");
+
+        auto* act = win.findChild<QAction*>("actCompare");
+        QVERIFY(act != nullptr);
+        act->trigger();
+        auto* cmp = win.findChild<CompareWidget*>();
+        QVERIFY(cmp != nullptr);
+        auto* labelA = cmp->findChild<QLabel*>("compareTitleA");
+        auto* labelB = cmp->findChild<QLabel*>("compareTitleB");
+        QVERIFY(labelA && labelB);
+        const QString nameA = QString::fromStdString(ed1->buffer()->getFileName());
+        const QString nameB = QString::fromStdString(ed2->buffer()->getFileName());
+        QCOMPARE(labelA->text(), nameA);
+        QCOMPARE(labelB->text(), nameB);
+    }
+}
+
+// 差异导航按钮必须把编辑区滚动到差异行；初始即定位到第一个差异。
+void TestDiffEngine::diffNavigationScrollsToDifference()
+{
+    auto* edA = new EditorView();
+    auto* edB = new EditorView();
+    // 差异放在第 300 行，远超一屏，确保 GOTOLINE 必须真正滚动。
+    std::string a, b;
+    for (int i = 0; i < 300; ++i) {
+        if (i == 300) break;
+        a += "same line\n";
+        b += "same line\n";
+    }
+    a += "LEFT_ONLY\n";
+    b += "RIGHT_ONLY\n";
+    edA->setTextFromUtf8(a);
+    edB->setTextFromUtf8(b);
+    {
+        CompareWidget cmp(edA, edB);
+        QCOMPARE(cmp.totalDiffCount(), 1);
+
+        // 初始就应定位到首个差异行（约 300 行处），而不是停在第 0 行。
+        const int initialA = static_cast<int>(edA->send(SCI_GETFIRSTVISIBLELINE));
+        QVERIFY2(initialA > 100, "进入比对时应滚动到首个差异行");
+
+        // 回顶后点击「下一个差异」，必须再次滚到差异行。
+        edA->send(SCI_SETFIRSTVISIBLELINE, 0);
+        edB->send(SCI_SETFIRSTVISIBLELINE, 0);
+        cmp.nextDiff();
+        const int afterA = static_cast<int>(edA->send(SCI_GETFIRSTVISIBLELINE));
+        QVERIFY2(afterA > 100, "点击下一个差异后 A 侧应滚动到差异行");
+        const int afterB = static_cast<int>(edB->send(SCI_GETFIRSTVISIBLELINE));
+        QVERIFY2(afterB > 100, "点击下一个差异后 B 侧应滚动到差异行");
+    }
+    delete edA;
+    delete edB;
 }
 
 // P.7.11：「显示所有字符」下拉对齐上游 NppBigSwitch.cpp:2366 的下拉清单

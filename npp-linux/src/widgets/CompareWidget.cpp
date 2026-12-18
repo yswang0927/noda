@@ -2,11 +2,13 @@
 #include "EditorView.h"
 
 #include <QCheckBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrent>
 #include <Scintilla.h>
@@ -60,14 +62,27 @@ CompareWidget::CompareWidget(EditorView* editorA, EditorView* editorB, bool isDa
     _prevDiffButton->setEnabled(false);
     _closeCompareButton = new QPushButton(tr("关闭对比"), optionsBar);
     _closeCompareButton->setObjectName("btnCloseCompare");
-    optionsLayout->addWidget(_nextDiffButton);
     optionsLayout->addWidget(_prevDiffButton);
+    optionsLayout->addWidget(_nextDiffButton);
     optionsLayout->addWidget(_closeCompareButton);
     mainColumn->addWidget(optionsBar);
 
+    // 每侧用「标题栏 + 编辑器」的纵向容器，标题宽度自然跟随分栏，拖动分隔条时同步变化。
+    auto makePane = [this](EditorView* editor, const char* objectName, QLabel*& titleOut) {
+        auto* pane = new QWidget(_splitter);
+        auto* layout = new QVBoxLayout(pane);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        titleOut = new QLabel(pane);
+        titleOut->setObjectName(QString::fromLatin1(objectName));
+        titleOut->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(titleOut);
+        layout->addWidget(editor, 1);
+        return pane;
+    };
     _splitter = new QSplitter(Qt::Horizontal, this);
-    _splitter->addWidget(_editorA);
-    _splitter->addWidget(_editorB);
+    _splitter->addWidget(makePane(_editorA, "compareTitleA", _titleA));
+    _splitter->addWidget(makePane(_editorB, "compareTitleB", _titleB));
     _splitter->setSizes({500, 500});
     mainColumn->addWidget(_splitter, 1);
 
@@ -98,6 +113,16 @@ CompareWidget::CompareWidget(EditorView* editorA, EditorView* editorB, bool isDa
 
     setupScintillaStyles(_editorA);
     setupScintillaStyles(_editorB);
+    applyTitleStyles();
+
+    connect(_editorA, &ScintillaEditBase::marginClicked,
+            this, [this](Scintilla::Position pos, Scintilla::KeyMod, int margin) {
+                if (margin == DIFF_ACTION_MARGIN) onMarginClicked(pos, Scintilla::KeyMod(), margin);
+            });
+    connect(_editorB, &ScintillaEditBase::marginClicked,
+            this, [this](Scintilla::Position pos, Scintilla::KeyMod, int margin) {
+                if (margin == DIFF_ACTION_MARGIN) onMarginClicked(pos, Scintilla::KeyMod(), margin);
+            });
 
     connectScrollSignals();
     refreshDiff();
@@ -122,7 +147,32 @@ void CompareWidget::setDarkMode(bool dark)
     setupScintillaStyles(_editorA);
     setupScintillaStyles(_editorB);
     _miniMap->setDarkMode(dark);
+    applyTitleStyles();
     applyDiffVisuals();
+}
+
+void CompareWidget::applyTitleStyles()
+{
+    const QString style = _isDarkMode
+        ? QStringLiteral("QLabel { background: #232830; color: #d6dae0; "
+                         "border-bottom: 1px solid #3a4150; padding: 3px 8px; }")
+        : QStringLiteral("QLabel { background: #eef1f5; color: #30363d; "
+                         "border-bottom: 1px solid #d0d7de; padding: 3px 8px; }");
+    if (_titleA) _titleA->setStyleSheet(style);
+    if (_titleB) _titleB->setStyleSheet(style);
+}
+
+void CompareWidget::setTitles(const QString& titleA, const QString& titleB,
+                              const QString& tooltipA, const QString& tooltipB)
+{
+    if (_titleA) {
+        _titleA->setText(titleA);
+        _titleA->setToolTip(tooltipA.isEmpty() ? titleA : tooltipA);
+    }
+    if (_titleB) {
+        _titleB->setText(titleB);
+        _titleB->setToolTip(tooltipB.isEmpty() ? titleB : tooltipB);
+    }
 }
 
 void CompareWidget::setupScintillaStyles(EditorView* ed)
@@ -132,16 +182,39 @@ void CompareWidget::setupScintillaStyles(EditorView* ed)
     // 确保 Marker 边栏可见（保留已有书签掩码，再叠加比对标记）。
     ed->send(SCI_SETMARGINTYPEN, 1, SC_MARGIN_SYMBOL);
     ed->send(SCI_SETMARGINMASKN, 1, ed->send(SCI_GETMARGINMASKN, 1) |
-             (1 << MARK_DIFF_ADDED) | (1 << MARK_DIFF_REMOVED) |
-             (1 << MARK_DIFF_MODIFIED) | (1 << MARK_DIFF_MOVED));
+             (sptr_t(1) << MARK_DIFF_ADDED) | (sptr_t(1) << MARK_DIFF_REMOVED) |
+             (sptr_t(1) << MARK_DIFF_MODIFIED) | (sptr_t(1) << MARK_DIFF_MOVED) |
+             (sptr_t(1) << MARK_DIFF_LINE_ADD) | (sptr_t(1) << MARK_DIFF_LINE_REMOVE) |
+             (sptr_t(1) << MARK_DIFF_LINE_MODIFY));
     ed->send(SCI_SETMARGINWIDTHN, 1, 16);
 
+    // margin 3：差异替换的点击热区（独立 margin，避开书签/折叠）。
+    // 不再渲染箭头图标——三角形看起来像按钮却从未绑定可见图标，用户点击无反应。
+    // 保留可点击边距：点击任意差异块行仍可触发副本内替换。
+    ed->send(SCI_SETMARGINTYPEN, DIFF_ACTION_MARGIN, SC_MARGIN_SYMBOL);
+    ed->send(SCI_SETMARGINMASKN, DIFF_ACTION_MARGIN, 0);
+    ed->send(SCI_SETMARGINSENSITIVEN, DIFF_ACTION_MARGIN, 1);
+    ed->send(SCI_SETMARGINWIDTHN, DIFF_ACTION_MARGIN, 18);
+
+    // 移动行改用整行背景色块标识（与新增绿/删除红/修改蓝的 IDEA 风格一致），
+    // 不再用 SC_MARK_ARROW 三角形——那会被误认为可点击按钮。
+    ed->send(SCI_MARKERDEFINE, MARK_DIFF_LINE_ADD, SC_MARK_BACKGROUND);
+    ed->send(SCI_MARKERDEFINE, MARK_DIFF_LINE_REMOVE, SC_MARK_BACKGROUND);
+    ed->send(SCI_MARKERDEFINE, MARK_DIFF_LINE_MODIFY, SC_MARK_BACKGROUND);
+    ed->send(SCI_MARKERDEFINE, MARK_DIFF_MOVED, SC_MARK_BACKGROUND);
+
     ed->send(SCI_MARKERDEFINE, MARK_DIFF_ADDED, SC_MARK_PLUS);
+
     ed->send(SCI_MARKERDEFINE, MARK_DIFF_REMOVED, SC_MARK_MINUS);
-    ed->send(SCI_MARKERDEFINE, MARK_DIFF_MODIFIED, SC_MARK_ROUNDRECT);
-    ed->send(SCI_MARKERDEFINE, MARK_DIFF_MOVED, SC_MARK_ARROW);
+    // 修改行用 ≠ 字符标记，比圆角矩形语义明确：两侧内容不相等。
+    // SC_MARK_CHARACTER + Unicode 码点（U+2260）是 Scintilla 支持的字符 marker。
+    ed->send(SCI_MARKERDEFINE, MARK_DIFF_MODIFIED, SC_MARK_CHARACTER + 0x2260);
 
     if (_isDarkMode) {
+        // 整行背景：绿=新增、红=删除、蓝=修改（IDEA 风格色块）。
+        ed->send(SCI_MARKERSETBACK, MARK_DIFF_LINE_ADD, scRgb(28, 74, 38));
+        ed->send(SCI_MARKERSETBACK, MARK_DIFF_LINE_REMOVE, scRgb(92, 32, 32));
+        ed->send(SCI_MARKERSETBACK, MARK_DIFF_LINE_MODIFY, scRgb(38, 62, 92));
         ed->send(SCI_MARKERSETFORE, MARK_DIFF_ADDED, scRgb(80, 220, 80));
         ed->send(SCI_MARKERSETBACK, MARK_DIFF_ADDED, scRgb(25, 75, 30));
         ed->send(SCI_MARKERSETFORE, MARK_DIFF_REMOVED, scRgb(240, 80, 80));
@@ -151,6 +224,9 @@ void CompareWidget::setupScintillaStyles(EditorView* ed)
         ed->send(SCI_MARKERSETFORE, MARK_DIFF_MOVED, scRgb(170, 130, 240));
         ed->send(SCI_MARKERSETBACK, MARK_DIFF_MOVED, scRgb(60, 45, 95));
     } else {
+        ed->send(SCI_MARKERSETBACK, MARK_DIFF_LINE_ADD, scRgb(214, 248, 220));
+        ed->send(SCI_MARKERSETBACK, MARK_DIFF_LINE_REMOVE, scRgb(255, 222, 222));
+        ed->send(SCI_MARKERSETBACK, MARK_DIFF_LINE_MODIFY, scRgb(220, 236, 255));
         ed->send(SCI_MARKERSETFORE, MARK_DIFF_ADDED, scRgb(34, 139, 34));
         ed->send(SCI_MARKERSETBACK, MARK_DIFF_ADDED, scRgb(215, 250, 215));
         ed->send(SCI_MARKERSETFORE, MARK_DIFF_REMOVED, scRgb(178, 34, 34));
@@ -172,7 +248,8 @@ void CompareWidget::setupScintillaStyles(EditorView* ed)
 void CompareWidget::clearScintillaVisuals(EditorView* ed)
 {
     if (!ed) return;
-    for (int marker : {MARK_DIFF_ADDED, MARK_DIFF_REMOVED, MARK_DIFF_MODIFIED, MARK_DIFF_MOVED}) {
+    for (int marker : {MARK_DIFF_ADDED, MARK_DIFF_REMOVED, MARK_DIFF_MODIFIED, MARK_DIFF_MOVED,
+                       MARK_DIFF_LINE_ADD, MARK_DIFF_LINE_REMOVE, MARK_DIFF_LINE_MODIFY}) {
         ed->send(SCI_MARKERDELETEALL, marker);
     }
     ed->send(SCI_ANNOTATIONCLEARALL);
@@ -245,6 +322,9 @@ void CompareWidget::publishResult(Diff::DiffResult result)
 
     if (!_diffLineIndices.empty()) {
         _currentDiffIndex = 0;
+        // 进入比对即定位到首个差异，与状态栏显示的 1/N 一致；
+        // 否则视图停在第 0 行，首次点「下一个差异」视觉上像没反应。
+        gotoAlignIndex(_diffLineIndices.front());
         emit diffNavigated(1, static_cast<int>(_diffLineIndices.size()));
     } else {
         emit diffNavigated(0, 0);
@@ -262,12 +342,19 @@ void CompareWidget::applyDiffVisuals()
     for (const auto& diff : _diffResult.lines) {
         if (diff.consumed) continue;
         if (diff.type == Diff::ChangeType::Added) {
-            if (diff.lineB >= 0) _editorB->send(SCI_MARKERADD, diff.lineB, MARK_DIFF_ADDED);
+            if (diff.lineB >= 0) {
+                _editorB->send(SCI_MARKERADD, diff.lineB, MARK_DIFF_ADDED);
+                _editorB->send(SCI_MARKERADD, diff.lineB, MARK_DIFF_LINE_ADD);
+            }
         } else if (diff.type == Diff::ChangeType::Removed) {
-            if (diff.lineA >= 0) _editorA->send(SCI_MARKERADD, diff.lineA, MARK_DIFF_REMOVED);
+            if (diff.lineA >= 0) {
+                _editorA->send(SCI_MARKERADD, diff.lineA, MARK_DIFF_REMOVED);
+                _editorA->send(SCI_MARKERADD, diff.lineA, MARK_DIFF_LINE_REMOVE);
+            }
         } else if (diff.type == Diff::ChangeType::Modified) {
             if (diff.lineA >= 0) {
                 _editorA->send(SCI_MARKERADD, diff.lineA, MARK_DIFF_MODIFIED);
+                _editorA->send(SCI_MARKERADD, diff.lineA, MARK_DIFF_LINE_MODIFY);
                 const auto lineStart = _editorA->send(SCI_POSITIONFROMLINE, diff.lineA);
                 _editorA->send(SCI_SETINDICATORCURRENT, INDIC_DIFF_CHAR);
                 for (const auto& rng : diff.intraA) {
@@ -276,6 +363,7 @@ void CompareWidget::applyDiffVisuals()
             }
             if (diff.lineB >= 0) {
                 _editorB->send(SCI_MARKERADD, diff.lineB, MARK_DIFF_MODIFIED);
+                _editorB->send(SCI_MARKERADD, diff.lineB, MARK_DIFF_LINE_MODIFY);
                 const auto lineStart = _editorB->send(SCI_POSITIONFROMLINE, diff.lineB);
                 _editorB->send(SCI_SETINDICATORCURRENT, INDIC_DIFF_CHAR);
                 for (const auto& rng : diff.intraB) {
@@ -313,12 +401,13 @@ void CompareWidget::applyDiffVisuals()
         else appendBlank(blanksB, lastB);
     }
 
+    // Scintilla 的 annotation 行数 = '\n' 个数 + 1；count 个占位只需 count-1 个换行。
     for (const auto& [line, count] : blanksA) {
-        const std::string anno(static_cast<size_t>(count), '\n');
+        const std::string anno(static_cast<size_t>(qMax(0, count - 1)), '\n');
         _editorA->send(SCI_ANNOTATIONSETTEXT, line, reinterpret_cast<sptr_t>(anno.c_str()));
     }
     for (const auto& [line, count] : blanksB) {
-        const std::string anno(static_cast<size_t>(count), '\n');
+        const std::string anno(static_cast<size_t>(qMax(0, count - 1)), '\n');
         _editorB->send(SCI_ANNOTATIONSETTEXT, line, reinterpret_cast<sptr_t>(anno.c_str()));
     }
 
@@ -381,39 +470,61 @@ void CompareWidget::connectScrollSignals()
 void CompareWidget::syncVerticalFromA()
 {
     if (_isSyncingScroll || !_editorA || !_editorB || _alignment.empty()) return;
-    const int topA = static_cast<int>(_editorA->send(SCI_GETFIRSTVISIBLELINE));
-    const int topB = alignedLineBForLineA(topA);
-    if (topB < 0) return;
+    // SCI_GET/SETFIRSTVISIBLELINE 操作的是 display line（含 annotation 占位），
+    // 而 alignment 映射的是 document line，必须先转换，否则错位。
+    const int topADisplay = static_cast<int>(_editorA->send(SCI_GETFIRSTVISIBLELINE));
+    const int topADoc = static_cast<int>(_editorA->send(SCI_DOCLINEFROMVISIBLE, topADisplay));
+    const int topBDoc = alignedLineBForLineA(topADoc);
+    if (topBDoc < 0) return;
+    const int topBDisplay = static_cast<int>(_editorB->send(SCI_VISIBLEFROMDOCLINE, topBDoc));
     _isSyncingScroll = true;
     QSignalBlocker blocker(_editorB->verticalScrollBar());
-    _editorB->send(SCI_SETFIRSTVISIBLELINE, topB);
+    _editorB->send(SCI_SETFIRSTVISIBLELINE, topBDisplay);
     _isSyncingScroll = false;
 }
 
 void CompareWidget::syncVerticalFromB()
 {
     if (_isSyncingScroll || !_editorA || !_editorB || _alignment.empty()) return;
-    const int topB = static_cast<int>(_editorB->send(SCI_GETFIRSTVISIBLELINE));
-    const int topA = alignedLineAForLineB(topB);
-    if (topA < 0) return;
+    const int topBDisplay = static_cast<int>(_editorB->send(SCI_GETFIRSTVISIBLELINE));
+    const int topBDoc = static_cast<int>(_editorB->send(SCI_DOCLINEFROMVISIBLE, topBDisplay));
+    const int topADoc = alignedLineAForLineB(topBDoc);
+    if (topADoc < 0) return;
+    const int topADisplay = static_cast<int>(_editorA->send(SCI_VISIBLEFROMDOCLINE, topADoc));
     _isSyncingScroll = true;
     QSignalBlocker blocker(_editorA->verticalScrollBar());
-    _editorA->send(SCI_SETFIRSTVISIBLELINE, topA);
+    _editorA->send(SCI_SETFIRSTVISIBLELINE, topADisplay);
     _isSyncingScroll = false;
+}
+
+void CompareWidget::scrollEditorToDocLine(EditorView* editor, int docLine)
+{
+    if (!editor || docLine < 0) return;
+    // 比对视图有 annotation 占位行，display line ≠ document line，必须先转换。
+    // SCI_ENSUREVISIBLE 只展开折叠、不滚动；SCI_GOTOLINE 只做「必要时最小滚动」。
+    // 用 SETFIRSTVISIBLELINE 把差异行显式置顶，再 GOTOLINE + SCROLLCARET
+    // （与项目内 EditorView::goToLine() 的成功模式一致），确保视图真正跳到差异行。
+    const sptr_t displayLine = editor->send(SCI_VISIBLEFROMDOCLINE,
+                                            static_cast<uptr_t>(docLine));
+    editor->send(SCI_SETFIRSTVISIBLELINE, displayLine);
+    editor->send(SCI_GOTOLINE, docLine);
+    editor->send(SCI_SCROLLCARET);
 }
 
 void CompareWidget::gotoAlignIndex(int alignIndex)
 {
     if (alignIndex < 0 || alignIndex >= static_cast<int>(_alignment.size())) return;
     const auto& item = _alignment[static_cast<size_t>(alignIndex)];
-    if (_editorA && item.lineA >= 0) {
-        _editorA->send(SCI_ENSUREVISIBLE, item.lineA);
-        _editorA->send(SCI_GOTOLINE, item.lineA);
-    }
-    if (_editorB && item.lineB >= 0) {
-        _editorB->send(SCI_ENSUREVISIBLE, item.lineB);
-        _editorB->send(SCI_GOTOLINE, item.lineB);
-    }
+
+    // 导航期间阻断滚动同步：两侧各自跳到对齐行，避免中间态互相触发同步。
+    _isSyncingScroll = true;
+    QSignalBlocker blockA(_editorA ? _editorA->verticalScrollBar() : nullptr);
+    QSignalBlocker blockB(_editorB ? _editorB->verticalScrollBar() : nullptr);
+
+    scrollEditorToDocLine(_editorA, item.lineA);
+    scrollEditorToDocLine(_editorB, item.lineB);
+
+    _isSyncingScroll = false;
 }
 
 void CompareWidget::navigateToAlignIndex(int alignIndex)
@@ -446,4 +557,86 @@ void CompareWidget::prevDiff()
                         static_cast<int>(_diffLineIndices.size());
     gotoAlignIndex(_diffLineIndices[static_cast<size_t>(_currentDiffIndex)]);
     emit diffNavigated(_currentDiffIndex + 1, static_cast<int>(_diffLineIndices.size()));
+}
+
+void CompareWidget::onMarginClicked(Scintilla::Position position, Scintilla::KeyMod, int margin)
+{
+    if (margin != DIFF_ACTION_MARGIN || !_editorA || !_editorB || _computing) return;
+    // 由点击位置确定所在编辑器与该文档行。
+    const int line = static_cast<int>(_editorA->send(SCI_LINEFROMPOSITION, position));
+    EditorView* target = _editorA;
+    EditorView* source = _editorB;
+    // 判断点击落在哪一侧：用两个编辑器的行数与位置粗判（A 与 B 行号可能不同）。
+    // 更稳妥：比较 position 与 A 文档长度，超出则来自 B。
+    const sptr_t lenA = _editorA->send(SCI_GETLENGTH);
+    if (position > lenA) {
+        target = _editorB;
+        source = _editorA;
+        const int posB = static_cast<int>(position - lenA - 1);
+        const int lineB = static_cast<int>(_editorB->send(SCI_LINEFROMPOSITION, posB));
+        replaceDiffBlock(target, source, lineB);
+        return;
+    }
+    Q_UNUSED(line);
+    replaceDiffBlock(target, source, line);
+}
+
+void CompareWidget::replaceDiffBlock(EditorView* target, EditorView* source, int line)
+{
+    if (!target || !source || line < 0 || _alignment.empty()) return;
+
+    // 找点击行对应的 alignment 下标；扩成连续非 Unchanged 的差异块。
+    int alignIndex = -1;
+    for (size_t i = 0; i < _alignment.size(); ++i) {
+        const auto& item = _alignment[i];
+        const int tLine = (target == _editorA) ? item.lineA : item.lineB;
+        if (tLine == line) { alignIndex = static_cast<int>(i); break; }
+    }
+    if (alignIndex < 0) return;
+
+    int first = alignIndex;
+    int last = alignIndex;
+    while (first > 0 && _alignment[static_cast<size_t>(first - 1)].type != Diff::ChangeType::Unchanged) --first;
+    while (last + 1 < static_cast<int>(_alignment.size()) &&
+           _alignment[static_cast<size_t>(last + 1)].type != Diff::ChangeType::Unchanged) ++last;
+
+    // 收集源侧有效行的文本，确定目标侧要替换的行区间。
+    QStringList sourceLines;
+    int targetFirst = -1;
+    int targetLast = -1;
+    for (int i = first; i <= last; ++i) {
+        const auto& item = _alignment[static_cast<size_t>(i)];
+        const int sLine = (source == _editorA) ? item.lineA : item.lineB;
+        const int tLine = (target == _editorA) ? item.lineA : item.lineB;
+        if (sLine >= 0) {
+            const sptr_t start = source->send(SCI_POSITIONFROMLINE, sLine);
+            const sptr_t length = source->send(SCI_LINELENGTH, sLine);
+            QByteArray buf(static_cast<int>(length) + 1, '\0');
+            source->send(SCI_GETLINE, sLine, reinterpret_cast<sptr_t>(buf.data()));
+            buf.chop(1);
+            while (buf.endsWith('\r') || buf.endsWith('\n')) buf.chop(1);
+            sourceLines.append(QString::fromUtf8(buf));
+        }
+        if (tLine >= 0) {
+            if (targetFirst < 0) targetFirst = tLine;
+            targetLast = tLine;
+        }
+    }
+    if (sourceLines.isEmpty() || targetFirst < 0) return;
+
+    // 副本内替换：临时解除只读，按目标行区间替换为源侧文本；Scintilla 保留撤销。
+    const sptr_t replaceStart = target->send(SCI_POSITIONFROMLINE, targetFirst);
+    const sptr_t replaceEnd = target->send(SCI_POSITIONFROMLINE, targetLast + 1);
+    const sptr_t len = target->send(SCI_GETLENGTH);
+    const sptr_t end = replaceEnd > replaceStart && replaceEnd <= len ? replaceEnd : len;
+    const QByteArray payload = sourceLines.join(QLatin1Char('\n')).toUtf8() + '\n';
+
+    const bool wasReadOnly = target->isReadOnly();
+    target->setReadOnly(false);
+    target->send(SCI_SETTARGETRANGE, replaceStart, end);
+    target->sends(SCI_REPLACETARGET, static_cast<sptr_t>(payload.size()), payload.constData());
+    if (wasReadOnly) target->setReadOnly(true);
+
+    refreshDiff();
+    emit diffReplaceNotice(tr("已替换差异块（仅影响比对视图，不写回文件）"));
 }
