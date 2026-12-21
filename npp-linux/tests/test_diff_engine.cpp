@@ -995,21 +995,25 @@ void TestDiffEngine::compareWithSelectedFileUsesCurrentDocument()
 void TestDiffEngine::compareViewShowsFileNamesForBothSides()
 {
     // 直接入口：CompareWidget 自身暴露标题标签，供各入口统一设置。
+    // 注意：edA/edB 被 reparent 进 cmp 的子控件树，必须先让 cmp 析构 detach，
+    // 再 delete 编辑器；否则 cmp 析构时 clearDiff() 会访问已释放的编辑器而崩溃。
     {
         auto* edA = new EditorView();
         auto* edB = new EditorView();
         edA->setTextFromUtf8("a\n");
         edB->setTextFromUtf8("b\n");
-        CompareWidget cmp(edA, edB);
-        auto* labelA = cmp.findChild<QLabel*>("compareTitleA");
-        auto* labelB = cmp.findChild<QLabel*>("compareTitleB");
-        QVERIFY2(labelA && labelB, "双侧文件名标题标签必须存在");
-        cmp.setTitles(QStringLiteral("left.cpp"), QStringLiteral("right.cpp"),
-                      QStringLiteral("/tmp/left.cpp"), QStringLiteral("/tmp/right.cpp"));
-        QCOMPARE(labelA->text(), QStringLiteral("left.cpp"));
-        QCOMPARE(labelB->text(), QStringLiteral("right.cpp"));
-        QCOMPARE(labelA->toolTip(), QStringLiteral("/tmp/left.cpp"));
-        QCOMPARE(labelB->toolTip(), QStringLiteral("/tmp/right.cpp"));
+        {
+            CompareWidget cmp(edA, edB);
+            auto* labelA = cmp.findChild<QLabel*>("compareTitleA");
+            auto* labelB = cmp.findChild<QLabel*>("compareTitleB");
+            QVERIFY2(labelA && labelB, "双侧文件名标题标签必须存在");
+            cmp.setTitles(QStringLiteral("left.cpp"), QStringLiteral("right.cpp"),
+                          QStringLiteral("/tmp/left.cpp"), QStringLiteral("/tmp/right.cpp"));
+            QCOMPARE(labelA->text(), QStringLiteral("left.cpp"));
+            QCOMPARE(labelB->text(), QStringLiteral("right.cpp"));
+            QCOMPARE(labelA->toolTip(), QStringLiteral("/tmp/left.cpp"));
+            QCOMPARE(labelB->toolTip(), QStringLiteral("/tmp/right.cpp"));
+        }
         delete edA;
         delete edB;
     }
